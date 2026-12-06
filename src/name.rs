@@ -89,6 +89,18 @@ impl Name {
             .map(|(_, value)| value.as_str())
     }
 
+    /// Whether `name`, the common name a node's certificate is issued for,
+    /// is one of `nodes`, a cluster's: compared as a host name is, ASCII
+    /// case aside, since the cluster's authority writes the name an order
+    /// gives in small letters and a certificate issued as a node is
+    /// deployed writes it as the cluster's file does. The one rule the
+    /// cluster's authority issues a node's certificate by and Xmip Storage
+    /// admits a node by (ADR-0034, amendment 2026-12-06).
+    #[must_use]
+    pub fn one_of(name: &str, nodes: &[String]) -> bool {
+        nodes.iter().any(|node| node.eq_ignore_ascii_case(name))
+    }
+
     /// The name `name`, a `Name` DER whole, holds: a value that is not text
     /// written `#` and its hexadecimal.
     fn of(name: &[u8]) -> Result<Self> {
@@ -192,6 +204,27 @@ mod tests {
         );
         assert_eq!(Name::parse("O=Xmip").common_name(), None);
         assert_eq!(Name::parse("CN=").common_name(), None);
+    }
+
+    #[test]
+    fn a_name_is_one_of_the_nodes_case_aside_and_no_other_is() {
+        let nodes = ["Store-02".to_string(), "edge-01".to_string()];
+        assert!(
+            Name::one_of("store-02", &nodes),
+            "as the authority writes it"
+        );
+        assert!(
+            Name::one_of("Store-02", &nodes),
+            "as the cluster's file does"
+        );
+        assert!(Name::one_of("EDGE-01", &nodes));
+        assert!(!Name::one_of("store-03", &nodes));
+        assert!(!Name::one_of("store-02.example", &nodes), "a name whole");
+        assert!(!Name::one_of("", &nodes));
+        assert!(
+            !Name::one_of("store-02", &[]),
+            "a cluster of none admits none"
+        );
     }
 
     #[test]

@@ -94,27 +94,49 @@ impl Write for Bounded<'_> {
     }
 }
 
+/// When a connection given `within` in all from now is to be done by: the
+/// one reading a connection's deadline is set by, as its handshake begins
+/// or, where what follows shares the deadline, as it is taken.
+#[must_use]
+pub fn deadline(within: Duration) -> Instant {
+    Instant::now() + within
+}
+
 /// `guarded`'s handshake driven to its end within `within` in all, looking
 /// each `watch` whether its listener stops. The socket's timeouts are left
 /// as the last wait set them: the caller sets its own for what follows.
 ///
 /// # Errors
 ///
-/// The handshake did not finish, by kind ([`Unanswered`]): the client's
-/// certificate refused; or it stopped, spoke no TLS, did not finish within
-/// `within`, or the listener stopped — each in words.
+/// As [`handshaken_by`].
 pub fn handshaken(
     guarded: &mut GuardedServer,
     within: Duration,
     watch: Watch<'_>,
 ) -> Result<(), Unanswered> {
-    let until = Instant::now() + within;
+    handshaken_by(guarded, deadline(within), watch)
+}
+
+/// `guarded`'s handshake driven to its end by `until`, the deadline the
+/// connection was given as it was taken ([`deadline`]), looking each
+/// `watch` whether its listener stops.
+///
+/// # Errors
+///
+/// The handshake did not finish, by kind ([`Unanswered`]): the client's
+/// certificate refused; or it stopped, spoke no TLS, did not finish by
+/// `until`, or the listener stopped — each in words.
+pub fn handshaken_by(
+    guarded: &mut GuardedServer,
+    until: Instant,
+    watch: Watch<'_>,
+) -> Result<(), Unanswered> {
     let GuardedServer { conn, sock } = guarded;
     let mut bounded = Bounded::until(sock, until, watch);
     completed(conn, &mut bounded).map_err(|unanswered| match unanswered {
-        Unanswered::Failed(_) if Instant::now() >= until => Unanswered::Failed(TlsError::new(
-            format!("the handshake took longer than {within:?}"),
-        )),
+        Unanswered::Failed(_) if bounded.left().is_err() => {
+            Unanswered::Failed(TlsError::new("the handshake took longer than its deadline"))
+        }
         unanswered => unanswered,
     })
 }

@@ -46,7 +46,10 @@ it waiting only what is left, so a client dribbling a byte at a time is cut
 when one saying nothing is; it looks at each `Watch` whether its listener
 is stopping, and ends there, so a stop never waits out a handshake. It
 says of one that did not finish what `peer::handshaken` says, and that it
-took longer than its deadline where it did. Every listener of Xmip's own
+took longer than its deadline where it did. `bounded::handshaken_by` does
+the same by a deadline the connection was given as it was taken, through
+`bounded::deadline`, the one reading a connection's deadline is set by, so
+its request and answer share it (`Bounded`, `Exchange`). Every listener of Xmip's own
 parts — the operate plane's, Xmip Storage's and the sync plane's — finishes
 a handshake so before it reads a request, counted in progress by
 `net::accepting::Counts` until it has (the outside review of 2026-11-28,
