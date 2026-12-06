@@ -5,10 +5,19 @@
 //! then rather than at its deadline. A listener counts it in progress until
 //! it has ended (`net::accepting`).
 //!
+//! A connection that asks one thing and is answered — an ACME request, an
+//! http-01 answer, a revocation list — is bounded whole the same way: its
+//! request read and its answer written over the socket bounded to the same
+//! deadline ([`Bounded`]), through the session once it has shaken hands
+//! ([`Exchange`]), or over the bare socket where it speaks no TLS.
+//!
 //! Until 2026-12-02 the runtime's operate plane kept this for itself, and
 //! Xmip Storage's listener and the sync plane's bounded a handshake read by
 //! read, so a client sending a byte inside each read's wait held a thread
-//! for good (the outside review of 2026-11-28, on unbounded accepts).
+//! for good (the outside review of 2026-11-28, on unbounded accepts). Until
+//! 2026-12-06 the cluster authority's ACME service bounded its handshake
+//! and its request read by read, one connection at a time (the code review
+//! of 2026-12-06).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -21,22 +30,30 @@ use crate::{GuardedServer, TlsError};
 /// nothing, and whether its listener is stopping.
 pub type Watch<'a> = (Duration, &'a dyn Fn() -> bool);
 
-/// The socket under a handshake, each read and write waiting no longer
-/// than what is left until `until`, a read looking each watch whether its
-/// listener stops.
-struct Bounded<'a> {
+/// A socket bounded to a deadline: each read and write waiting no longer
+/// than what is left until it, a read looking each watch whether its
+/// listener stops. Under a handshake ([`handshaken`]), under the exchange
+/// after it ([`Exchange`]), or under a connection that speaks no TLS.
+pub struct Bounded<'a> {
     tcp: &'a TcpStream,
     until: Instant,
     watch: Watch<'a>,
 }
 
-impl Bounded<'_> {
+impl<'a> Bounded<'a> {
+    /// `tcp`, bounded until `until`, looking each `watch` whether its
+    /// listener stops.
+    #[must_use]
+    pub const fn until(tcp: &'a TcpStream, until: Instant, watch: Watch<'a>) -> Self {
+        Self { tcp, until, watch }
+    }
+
     fn left(&self) -> std::io::Result<Duration> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(std::io::Error::new(
                 ErrorKind::TimedOut,
-                "the handshake ran past its deadline",
+                "the connection ran past its deadline",
             ));
         }
         Ok(left)
@@ -93,17 +110,60 @@ pub fn handshaken(
 ) -> Result<(), Unanswered> {
     let until = Instant::now() + within;
     let GuardedServer { conn, sock } = guarded;
-    let mut bounded = Bounded {
-        tcp: sock,
-        until,
-        watch,
-    };
+    let mut bounded = Bounded::until(sock, until, watch);
     completed(conn, &mut bounded).map_err(|unanswered| match unanswered {
         Unanswered::Failed(_) if Instant::now() >= until => Unanswered::Failed(TlsError::new(
             format!("the handshake took longer than {within:?}"),
         )),
         unanswered => unanswered,
     })
+}
+
+/// A server's session after its handshake, read and written over its
+/// socket bounded to a deadline: what a connection that asks one thing is
+/// answered through, within the deadline its handshake was given in all.
+pub struct Exchange<'a> {
+    conn: &'a mut rustls::ServerConnection,
+    socket: Bounded<'a>,
+}
+
+impl<'a> Exchange<'a> {
+    /// `guarded`'s session, its handshake done ([`handshaken`]), bounded
+    /// until `until` and looking each `watch` whether its listener stops.
+    pub fn until(guarded: &'a mut GuardedServer, until: Instant, watch: Watch<'a>) -> Self {
+        let GuardedServer { conn, sock } = guarded;
+        Self {
+            conn,
+            socket: Bounded::until(sock, until, watch),
+        }
+    }
+
+    /// Say the session is closed, and send what is still held, within the
+    /// deadline.
+    ///
+    /// # Errors
+    ///
+    /// Where the socket failed or the deadline passed.
+    pub fn close(&mut self) -> std::io::Result<()> {
+        self.conn.send_close_notify();
+        self.flush()
+    }
+}
+
+impl Read for Exchange<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        rustls::Stream::new(self.conn, &mut self.socket).read(buffer)
+    }
+}
+
+impl Write for Exchange<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        rustls::Stream::new(self.conn, &mut self.socket).write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        rustls::Stream::new(self.conn, &mut self.socket).flush()
+    }
 }
 
 #[cfg(test)]
@@ -194,5 +254,74 @@ mod tests {
         let ended = waiting.join().expect("the handshake").expect_err("ended");
         assert_matches!(&ended, Unanswered::Failed(said) if said.message.contains("stopped"));
         drop(near);
+    }
+
+    #[test]
+    fn a_request_is_read_and_answered_through_the_exchange_and_closed() {
+        let (served, client) = configs();
+        let (near, far) = connected();
+        let calling = std::thread::spawn(move || {
+            let mut stream = client_with("localhost", near, client).expect("tls");
+            stream.write_all(b"ping").expect("written");
+            stream.flush().expect("flushed");
+            let mut answer = Vec::new();
+            let _ = stream.read_to_end(&mut answer);
+            answer
+        });
+        let within = Duration::from_secs(5);
+        let until = Instant::now() + within;
+        let mut guarded = server(far, served).expect("a session");
+        let never = || false;
+        handshaken(&mut guarded, within, (LOOK, &never)).expect("handshaken");
+        let mut exchange = Exchange::until(&mut guarded, until, (LOOK, &never));
+        let mut asked = [0u8; 4];
+        exchange.read_exact(&mut asked).expect("read");
+        assert_eq!(&asked, b"ping");
+        exchange.write_all(b"pong").expect("answered");
+        exchange.close().expect("closed");
+        drop(guarded);
+        assert_eq!(calling.join().expect("the client"), b"pong");
+    }
+
+    #[test]
+    fn a_request_dribbled_after_the_handshake_is_cut_at_the_same_deadline_in_all() {
+        let (served, client) = configs();
+        let (near, far) = connected();
+        let within = Duration::from_millis(400);
+        let dribbling = std::thread::spawn(move || {
+            let mut stream = client_with("localhost", near, client).expect("tls");
+            // A byte each 20 ms: each read gets one long before its own
+            // wait could end, so only the deadline in all cuts it.
+            for _ in 0..500 {
+                if stream
+                    .write_all(b"x")
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let began = Instant::now();
+        let until = began + within;
+        let mut guarded = server(far, served).expect("a session");
+        let never = || false;
+        handshaken(&mut guarded, within, (LOOK, &never)).expect("handshaken");
+        let mut exchange = Exchange::until(&mut guarded, until, (LOOK, &never));
+        let mut heard = 0;
+        let cut = loop {
+            let mut byte = [0u8; 1];
+            match exchange.read(&mut byte) {
+                Ok(0) => panic!("the client hung up before the deadline"),
+                Ok(_) => heard += 1,
+                Err(cut) => break cut,
+            }
+        };
+        assert_eq!(cut.kind(), ErrorKind::TimedOut, "{cut}");
+        assert!(began.elapsed() >= within, "{:?}", began.elapsed());
+        assert!(heard > 0, "what came before the deadline was read");
+        drop(guarded);
+        dribbling.join().expect("the dribbler");
     }
 }
