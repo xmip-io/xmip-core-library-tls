@@ -75,8 +75,13 @@ pub(crate) fn private_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>> {
 }
 
 /// `pem` as text, `what` naming it where it is not.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "where the bytes stop being UTF-8 says nothing a PEM reader acts on, and a key's \
+              bytes are never repeated"
+)]
 fn text<'a>(pem: &'a [u8], what: &str) -> Result<&'a str> {
-    core::str::from_utf8(pem).map_err(|_| TlsError::new(format!("reading {what}: not PEM text")))
+    str::from_utf8(pem).map_err(|_| TlsError::new(format!("reading {what}: not PEM text")))
 }
 
 #[cfg(test)]

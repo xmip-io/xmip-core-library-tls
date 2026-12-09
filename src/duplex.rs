@@ -132,18 +132,23 @@ where
             {
                 let mut session = self.shared.lock();
                 let mut refused = None;
-                if self.taken < self.pending.len() {
-                    let mut rest = &self.pending[self.taken..];
+                if let Some(mut rest) = self
+                    .pending
+                    .get(self.taken..)
+                    .filter(|rest| !rest.is_empty())
+                {
                     let before = rest.len();
                     // Refused only while what was decrypted waits to be read.
                     refused = session.read_tls(&mut rest).err();
-                    self.taken += before - rest.len();
+                    self.taken = self.taken.saturating_add(before.saturating_sub(rest.len()));
                     session
                         .process_new_packets()
                         .map_err(|failure| std::io::Error::new(ErrorKind::InvalidData, failure))?;
                     flush(&mut *session, &self.shared.socket)?;
                 }
-                match session.reader().read(buffer) {
+                let read = session.reader().read(buffer);
+                drop(session);
+                match read {
                     Err(failed) if failed.kind() == ErrorKind::WouldBlock => {}
                     read => return read,
                 }
@@ -178,6 +183,7 @@ where
         let mut session = self.shared.lock();
         let written = session.writer().write(bytes)?;
         flush(&mut *session, &self.shared.socket)?;
+        drop(session);
         Ok(written)
     }
 
@@ -195,6 +201,10 @@ where
 {
     /// Say the connection is closing, and close the socket both ways: the
     /// peer reads its end, and this side's [`Reading`] wakes to it.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "closing is the writer's own act; callers outside this share hold it mutably"
+    )]
     pub fn close(&mut self) {
         {
             let mut session = self.shared.lock();

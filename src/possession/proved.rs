@@ -59,15 +59,16 @@ pub fn proved(transcript: &[u8]) -> Result<Proved> {
     } else {
         SERVER_HELLO_DONE
     };
-    let turned = before
+    let (server_flight, client_flight) = before
         .iter()
         .position(|one| one.kind == turn)
+        .and_then(|turned| before.split_at_checked(turned))
         .ok_or_else(|| TlsError::new("the transcript holds no server flight's end"))?;
-    let server = before[..turned]
+    let server = server_flight
         .iter()
         .find(|one| one.kind == CERTIFICATE)
         .ok_or_else(|| TlsError::new("the transcript holds no server certificate"))?;
-    let client = before[turned..]
+    let client = client_flight
         .iter()
         .find(|one| one.kind == CERTIFICATE)
         .ok_or_else(|| TlsError::new("the transcript holds no client certificate"))?;
@@ -144,6 +145,11 @@ fn tls13_content(before: &[Message<'_>], suite: u16) -> Result<Vec<u8>> {
     for (at, one) in before.iter().enumerate() {
         if at == 0 && retried {
             let first = aws_lc_rs::digest::digest(algorithm, one.whole);
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "a TryFromIntError says only that the value does not fit, which the \
+                          refusal says"
+            )]
             let length = u8::try_from(first.as_ref().len())
                 .map_err(|_| TlsError::new("a digest longer than its one-byte length holds"))?;
             hash.update(&[MESSAGE_HASH, 0, 0, length]);

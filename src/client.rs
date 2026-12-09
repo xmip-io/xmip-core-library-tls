@@ -55,6 +55,11 @@ pub fn client_with(
     tcp: TcpStream,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<Guarded> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "rustls's InvalidDnsNameError says only that the name is not one, which the \
+                  refusal says"
+    )]
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| TlsError::new(format!("a server name tls cannot use: {host}")))?;
     let connection = rustls::ClientConnection::new(config, name)
@@ -123,37 +128,40 @@ static NATIVE: Mutex<Native> = Mutex::new(Native {
 /// `protocols`: the one built before, or built now and kept. A store that
 /// could not be read is read again next time rather than remembered empty.
 fn native(protocols: &[&[u8]]) -> Result<Arc<rustls::ClientConfig>> {
-    let mut native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    let roots = native_anchors()?;
     let offered = |kept: &[Vec<u8>]| kept.iter().map(Vec::as_slice).eq(protocols.iter().copied());
+    let mut native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, config)) = native.configs.iter().find(|(kept, _)| offered(kept)) {
         return Ok(Arc::clone(config));
     }
-    let roots = kept_roots(&mut native)?;
     let config = Arc::new(crate::alpn::offering(configure(roots), protocols));
     let kept = protocols.iter().map(|protocol| protocol.to_vec()).collect();
     native.configs.push((kept, Arc::clone(&config)));
+    drop(native);
     Ok(config)
 }
 
 /// The operating system's trust store, read once for the process and kept:
 /// what a client narrowed to a protocol's own suites, or indicating a name
-/// of its own, is built over ([`crate::ClientSettings::offering`]).
+/// of its own, is built over ([`crate::ClientSettings::offering`]). It is
+/// read with no lock held, so no connection waits on another's read; where
+/// two first ones read it at once, the store kept first stands.
 ///
 /// # Errors
 ///
 /// Where the store is empty or unreadable.
 pub(crate) fn native_anchors() -> Result<Arc<rustls::RootCertStore>> {
-    kept_roots(&mut NATIVE.lock().unwrap_or_else(PoisonError::into_inner))
-}
-
-/// The store `native` kept, or read now and kept.
-fn kept_roots(native: &mut Native) -> Result<Arc<rustls::RootCertStore>> {
-    let roots = match &native.roots {
-        Some(roots) => Arc::clone(roots),
-        None => Arc::new(native_roots()?),
-    };
-    native.roots = Some(Arc::clone(&roots));
-    Ok(roots)
+    let kept = NATIVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .roots
+        .clone();
+    if let Some(roots) = kept {
+        return Ok(roots);
+    }
+    let read = Arc::new(native_roots()?);
+    let mut native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(Arc::clone(native.roots.get_or_insert(read)))
 }
 
 /// The operating system trust store, read.
@@ -211,10 +219,12 @@ mod tests {
             &native(&[b"h2", b"http/1.1"]).expect("it should succeed again")
         ));
         assert!(!Arc::ptr_eq(&plain, &offering));
-        let native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(native.configs.len() >= 2);
-        let roots: Vec<_> = native.roots.iter().collect();
-        assert_eq!(roots.len(), 1, "one store");
+        let (configs, roots) = {
+            let native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
+            (native.configs.len(), native.roots.iter().count())
+        };
+        assert!(configs >= 2);
+        assert_eq!(roots, 1, "one store");
     }
 
     #[test]

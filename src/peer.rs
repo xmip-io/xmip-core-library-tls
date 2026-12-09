@@ -248,6 +248,10 @@ mod tests {
 
     /// `client` connects to a server presenting `server` and sends a word;
     /// what the server answered of it, and the word where it got one.
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test's own setting up fails the test; the Result is the server's answer"
+    )]
     fn answer(
         client: Arc<rustls::ClientConfig>,
         server: &Identity,
@@ -263,6 +267,10 @@ mod tests {
 
     /// As [`answer`], by a server configured `config`: what it heard, or
     /// why not by kind.
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test's own setting up fails the test; the Result is the server's answer"
+    )]
     fn answer_by(
         client: Arc<rustls::ClientConfig>,
         config: rustls::ServerConfig,
@@ -290,7 +298,7 @@ mod tests {
                 clippy::let_underscore_must_use,
                 reason = "the far end judges what arrived; this end waits for its close"
             )]
-            let _ = stream.read_to_end(&mut Vec::new());
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
         });
         let answered = handshaken(tcp, config).and_then(|mut guarded| {
             let peer = Peer::of(&guarded.conn).map_err(Unanswered::Failed)?;

@@ -1,6 +1,10 @@
 //! The connection this crate's tests and its timing program both stand up,
 //! written once (`test-support`; `doc/governance/rust-style.md` section
 //! 5c): never a production build.
+#![expect(
+    clippy::expect_used,
+    reason = "a test's own connection: each function fails its test where it says, under # Panics"
+)]
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

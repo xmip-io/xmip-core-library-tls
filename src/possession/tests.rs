@@ -65,6 +65,10 @@ fn parties() -> Parties {
 /// A browser's handshake at the given versions and key exchange groups,
 /// presenting the client certificate or none, against a proving server
 /// whose random is bound to `bound`: the transcript the server recovered.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test's own setting up fails the test; the Result is the transcript's recovery"
+)]
 fn handshake(
     parties: &Parties,
     versions: &[&'static rustls::SupportedProtocolVersion],
@@ -147,7 +151,7 @@ fn every_version_binds_the_random_and_the_browsers_key_is_proven_to_hold_it() {
         assert_eq!(proof.server_leaf, parties.server_leaf);
 
         // One byte of the `ClientHello` changed proves nothing.
-        let mut tampered = transcript.clone();
+        let mut tampered = transcript;
         tampered[12] ^= 1;
         assert!(proved(&tampered).is_err());
     }
@@ -157,6 +161,10 @@ fn every_version_binds_the_random_and_the_browsers_key_is_proven_to_hold_it() {
 struct Panicking;
 
 impl crate::Sign for Panicking {
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "the panic inside a handshake is what the test makes"
+    )]
     fn sign(&self, _message: &[u8]) -> Result<Vec<u8>> {
         panic!("a keeper that panics in the middle of a handshake");
     }

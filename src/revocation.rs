@@ -106,7 +106,8 @@ impl Revocation {
         let lists = lists(bytes, "the revocation lists")?;
         let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
         held.lists = lists.into();
-        held.generation += 1;
+        held.generation = held.generation.wrapping_add(1);
+        drop(held);
         Ok(())
     }
 
@@ -130,7 +131,7 @@ impl Revocation {
         if kept.stamp != Some(stamp) {
             kept.lists = lists.into();
             kept.stamp = Some(stamp);
-            kept.generation += 1;
+            kept.generation = kept.generation.wrapping_add(1);
         }
         Ok(kept.clone())
     }
@@ -164,7 +165,11 @@ fn lists(bytes: &[u8], what: &str) -> Result<Vec<CertificateRevocationListDer<'s
         }
         return Ok(vec![CertificateRevocationListDer::from(bytes.to_vec())]);
     }
-    let text = core::str::from_utf8(bytes)
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "where the bytes stop being UTF-8 says nothing a PEM reader acts on"
+    )]
+    let text = str::from_utf8(bytes)
         .map_err(|_| TlsError::new(format!("reading {what}: its PEM is not text")))?;
     let found: Vec<CertificateRevocationListDer<'static>> = codec::pem::decode("X509 CRL", text)
         .map_err(|failure| TlsError::new(format!("reading {what}: {failure}")))?
@@ -267,8 +272,8 @@ impl Revoking {
         }
         let revoking = Some((&*self.revocation, &held));
         let inner = built(&self.anchors, &self.provider, self.asking, revoking).map_err(refused)?;
-        let mut built = self.built.write().unwrap_or_else(PoisonError::into_inner);
-        *built = (held.generation, Arc::clone(&inner));
+        *self.built.write().unwrap_or_else(PoisonError::into_inner) =
+            (held.generation, Arc::clone(&inner));
         Ok(inner)
     }
 }

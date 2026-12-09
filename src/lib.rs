@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+// A Party's bytes are read here: every offset, length and index is checked
+// and refused when it does not fit, never wrapped or a panic. A test's own
+// bytes, written beside it, are not a Party's.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! TLS for every transport that needs it: a connection wrapped as a client,
 //! one served as a server, and one upgraded in place where a protocol
@@ -189,7 +196,7 @@ impl core::fmt::Display for TlsError {
     }
 }
 
-impl core::error::Error for TlsError {}
+impl std::error::Error for TlsError {}
 
 /// The result of guarding a connection.
 pub type Result<T> = core::result::Result<T, TlsError>;

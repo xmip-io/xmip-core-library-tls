@@ -45,8 +45,9 @@ impl SecureRandom for Bound {
         crate::provider().secure_random.fill(buf)?;
         if buf.len() == 32
             && let Some(binding) = ARMED.get()
+            && let Some(first) = buf.first_chunk_mut::<BINDING>()
         {
-            buf[..BINDING].copy_from_slice(&binding);
+            *first = binding;
         }
         Ok(())
     }
@@ -78,7 +79,9 @@ pub fn binding(nonces: &[&[u8]]) -> [u8; BINDING] {
         digest.update(nonce);
     }
     let mut bound = [0u8; BINDING];
-    bound.copy_from_slice(&digest.finish()[..BINDING]);
+    for (to, from) in bound.iter_mut().zip(digest.finish()) {
+        *to = from;
+    }
     bound
 }
 

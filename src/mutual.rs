@@ -138,12 +138,12 @@ impl Identity {
     ) -> Result<rustls::ServerConfig> {
         let verifier =
             revocation::verifier(&self.anchors, &provider, asking, self.revocation.as_ref())?;
-        Ok(configuration::server(
+        configuration::server(
             provider,
             self.suites.as_ref(),
             verifier,
             Arc::clone(&self.presented),
-        ))
+        )
     }
 
     /// A server of this identity accepting `suites` alone, at the TLS
@@ -163,6 +163,10 @@ impl Identity {
     /// # Errors
     ///
     /// None today; a `Result` beside [`Identity::server`]'s.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a Result beside Identity::server's, which callers across the estate hold"
+    )]
     pub fn client(&self) -> Result<rustls::ClientConfig> {
         Ok(configuration::client(
             Arc::clone(&self.anchors),
@@ -310,7 +314,7 @@ mod tests {
     /// A keeper: signs with a key this library is never handed, or refuses.
     struct Keeper(Option<Arc<dyn rustls::sign::SigningKey>>);
 
-    impl crate::Sign for Keeper {
+    impl Sign for Keeper {
         fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
             let key = self
                 .0

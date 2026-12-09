@@ -5,7 +5,7 @@
 //! resume, and a list gone refusing rather than letting anyone through.
 
 use std::assert_matches;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,6 +116,10 @@ fn answer(
 
 /// The handshake `client` makes with `server`: answered, saying how —
 /// full or resumed — or why not.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test's own setting up fails the test; the Result is the server's answer"
+)]
 fn answer_by(
     client: &Arc<rustls::ClientConfig>,
     server: &Arc<rustls::ServerConfig>,
@@ -145,14 +149,14 @@ fn answer_by(
             clippy::let_underscore_must_use,
             reason = "the far end judges what arrived; this end waits for its close"
         )]
-        let _ = stream.read_to_end(&mut Vec::new());
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
     });
     let answered = handshaken(far, Arc::clone(server)).map(|mut guarded| {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the handshake's kind is what is asked, not what was read"
         )]
-        let _ = guarded.read_to_end(&mut Vec::new());
+        let _ = std::io::copy(&mut guarded, &mut std::io::sink());
         guarded.conn.handshake_kind()
     });
     calling.join().expect("the client should not panic");

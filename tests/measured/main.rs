@@ -13,59 +13,71 @@
 //!   under a millisecond more than one resumed by rustls's defaults
 //!   (`resumption`).
 
+// The helpers beside the tests are test code, under the test allowances.
+#[cfg(test)]
 mod possession;
+#[cfg(test)]
 mod resumption;
 
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use rcgen::{CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use xcore::fastest::FIVE;
 use xcore::latency::at_once;
-use xmip_core_library_tls::Identity;
 use xmip_core_library_tls::fixture::pair;
 
-/// What one test authority issued, PEM: its own certificate, and a
-/// server's for `localhost` and a client's, each a certificate and its key.
-struct Issued {
-    authority: String,
-    server: (String, String),
-    client: (String, String),
-}
+use issued::Issued;
 
-impl Issued {
-    fn new() -> Self {
-        let authority_key = KeyPair::generate().expect("a key should read");
-        let mut params =
-            CertificateParams::new(Vec::<String>::new()).expect("the parameters should read");
-        params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let authority = CertifiedIssuer::self_signed(params, authority_key)
-            .expect("an authority should be issued");
-        let issue = |purpose: ExtendedKeyUsagePurpose, name: &str| {
-            let key = KeyPair::generate().expect("a key should read");
-            let mut params =
-                CertificateParams::new(vec![name.to_string()]).expect("the parameters should read");
-            params.extended_key_usages = vec![purpose];
-            let issued = params
-                .signed_by(&key, &authority)
-                .expect("it should be issued");
-            (issued.pem(), key.serialize_pem())
-        };
-        Self {
-            server: issue(ExtendedKeyUsagePurpose::ServerAuth, "localhost"),
-            client: issue(ExtendedKeyUsagePurpose::ClientAuth, "alice"),
-            authority: authority.pem(),
-        }
+/// What one test authority issued, written once for the two timings that
+/// need one.
+#[cfg(test)]
+mod issued {
+    use rcgen::{CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+    use xmip_core_library_tls::Identity;
+
+    /// What one test authority issued, PEM: its own certificate, and a
+    /// server's for `localhost` and a client's, each a certificate and its
+    /// key.
+    pub(crate) struct Issued {
+        pub(crate) authority: String,
+        pub(crate) server: (String, String),
+        pub(crate) client: (String, String),
     }
 
-    /// The identity of `(certificate, key)`, trusting the authority.
-    fn identity(&self, (certificate, key): &(String, String)) -> Identity {
-        Identity::from_pem(
-            certificate.as_bytes(),
-            key.as_bytes(),
-            self.authority.as_bytes(),
-        )
-        .expect("an identity should be made")
+    impl Issued {
+        pub(crate) fn new() -> Self {
+            let authority_key = KeyPair::generate().expect("a key should read");
+            let mut params =
+                CertificateParams::new(Vec::<String>::new()).expect("the parameters should read");
+            params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let authority = CertifiedIssuer::self_signed(params, authority_key)
+                .expect("an authority should be issued");
+            let issue = |purpose: ExtendedKeyUsagePurpose, name: &str| {
+                let key = KeyPair::generate().expect("a key should read");
+                let mut params = CertificateParams::new(vec![name.to_string()])
+                    .expect("the parameters should read");
+                params.extended_key_usages = vec![purpose];
+                let issued = params
+                    .signed_by(&key, &authority)
+                    .expect("it should be issued");
+                (issued.pem(), key.serialize_pem())
+            };
+            Self {
+                server: issue(ExtendedKeyUsagePurpose::ServerAuth, "localhost"),
+                client: issue(ExtendedKeyUsagePurpose::ClientAuth, "alice"),
+                authority: authority.pem(),
+            }
+        }
+
+        /// The identity of `(certificate, key)`, trusting the authority.
+        pub(crate) fn identity(&self, (certificate, key): &(String, String)) -> Identity {
+            Identity::from_pem(
+                certificate.as_bytes(),
+                key.as_bytes(),
+                self.authority.as_bytes(),
+            )
+            .expect("an identity should be made")
+        }
     }
 }
 

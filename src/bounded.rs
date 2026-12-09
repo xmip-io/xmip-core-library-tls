@@ -105,12 +105,19 @@ impl Write for Bounded<'_> {
     }
 }
 
+/// The longest a deadline is set from now, a century (36 525 days of 24
+/// hours): longer than any connection is given, and an instant every clock
+/// names.
+const LONGEST: Duration = Duration::from_hours(876_600);
+
 /// When a connection given `within` in all from now is to be done by: the
 /// one reading a connection's deadline is set by, as its handshake begins
-/// or, where what follows shares the deadline, as it is taken.
+/// or, where what follows shares the deadline, as it is taken. A `within`
+/// past [`LONGEST`] is waited as it.
 #[must_use]
 pub fn deadline(within: Duration) -> Instant {
-    Instant::now() + within
+    let now = Instant::now();
+    now.checked_add(within.min(LONGEST)).unwrap_or(now)
 }
 
 /// `guarded`'s handshake driven to its end within `within` in all, looking

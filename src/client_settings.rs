@@ -333,13 +333,17 @@ mod tests {
 
     /// The DER of the one certificate `pem` holds.
     fn pem_der(pem: &str) -> Vec<u8> {
-        crate::pem::chain(pem.as_bytes(), "a certificate").expect("one should be there")[0].to_vec()
+        pem::chain(pem.as_bytes(), "a certificate").expect("one should be there")[0].to_vec()
     }
 
     /// What a server of `localhost` accepting `accepted` alone heard of a
     /// client offering `offered` alone, checking for `name` and indicating
     /// `indicated`: the name indicated and the suite agreed; or why the
     /// handshake failed on the client's side.
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a test's own setting up fails the test; the Result is the client's handshake"
+    )]
     fn narrowed(
         accepted: &[&str],
         offered: &[&str],

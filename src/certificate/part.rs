@@ -32,7 +32,7 @@ impl Attribute {
         // UTF8String.
         const TEXT: [u8; 9] = [0x12, 0x13, 0x14, 0x15, 0x16, 0x19, 0x1a, 0x1b, 0x0c];
         TEXT.contains(&self.tag)
-            .then(|| core::str::from_utf8(&self.value).ok())
+            .then(|| str::from_utf8(&self.value).ok())
             .flatten()
     }
 }
@@ -107,23 +107,36 @@ pub fn dns_names(value: &[u8]) -> Result<Vec<String>> {
 ///
 /// Where the tag is neither, or the text is not a time.
 pub fn time(tag: u8, contents: &[u8]) -> Result<i64> {
-    let text = core::str::from_utf8(contents).unwrap_or_default();
-    let (year, rest) = match tag {
-        UTC_TIME if text.len() == 13 => {
-            let two: i64 = text[..2].parse().unwrap_or(-1);
-            (if two < 50 { 2000 + two } else { 1900 + two }, &text[2..])
-        }
-        asn1::GENERALIZED_TIME if text.len() == 15 => (text[..4].parse().unwrap_or(-1), &text[4..]),
-        _ => return Err(TlsError::new(format!("not a certificate time: {text:?}"))),
-    };
-    let part = |at: usize| rest.get(at..at + 2).and_then(|two| two.parse::<u32>().ok());
+    let text = str::from_utf8(contents).unwrap_or_default();
     let read = || {
+        let (year, rest) = match tag {
+            UTC_TIME if text.len() == 13 => {
+                let (two, rest) = text.split_at_checked(2)?;
+                let two = i64::from(number(two)?);
+                (two.checked_add(if two < 50 { 2000 } else { 1900 })?, rest)
+            }
+            asn1::GENERALIZED_TIME if text.len() == 15 => {
+                let (four, rest) = text.split_at_checked(4)?;
+                (i64::from(number(four)?), rest)
+            }
+            _ => return None,
+        };
+        let part = |at: usize| rest.get(at..at.checked_add(2)?).and_then(number);
         CivilTime::new(year, part(0)?, part(2)?, part(4)?, part(6)?, part(8)?)
             .filter(|_| rest.ends_with('Z'))
     };
     read()
         .map(|at| at.unix())
         .ok_or_else(|| TlsError::new(format!("not a certificate time: {text:?}")))
+}
+
+/// The number `text` writes in decimal digits alone, no sign: a year's,
+/// a month's, a second's.
+fn number(text: &str) -> Option<u32> {
+    text.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| text.parse().ok())
+        .flatten()
 }
 
 /// The key a `SubjectPublicKeyInfo` holds: its `BIT STRING`'s bytes.
