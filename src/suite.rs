@@ -86,10 +86,11 @@ impl Suites {
     /// Where `names` is empty, or names a suite Xmip's TLS does not speak:
     /// the refusal names it and those spoken.
     pub fn named(names: &[&str]) -> Result<Self> {
-        if let Some(unknown) = names.iter().find(|name| !spoken().contains(name)) {
+        let spoken = spoken();
+        if let Some(unknown) = names.iter().find(|name| !spoken.contains(name)) {
             return Err(TlsError::new(format!(
                 "{unknown} is no cipher suite Xmip's TLS speaks; it speaks {}",
-                spoken().join(", ")
+                spoken.join(", ")
             )));
         }
         let chosen: Vec<_> = named()
@@ -167,7 +168,7 @@ mod tests {
             "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
             "TLS_AES_128_GCM_SHA256",
         ])
-        .expect("both spoken");
+        .expect("both should be spoken");
         assert_eq!(
             chosen.names(),
             [
@@ -177,11 +178,13 @@ mod tests {
             "in Xmip's order"
         );
         assert_eq!(chosen.versions(), rustls::DEFAULT_VERSIONS);
-        let tls13 = Suites::named(&["TLS_CHACHA20_POLY1305_SHA256"]).expect("spoken");
+        let tls13 = Suites::named(&["TLS_CHACHA20_POLY1305_SHA256"]).expect("it should be spoken");
         assert_eq!(tls13.versions(), TLS13);
-        let tls12 = Suites::named(&["TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"]).expect("spoken");
+        let tls12 = Suites::named(&["TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"])
+            .expect("it should be spoken");
         assert_eq!(tls12.versions(), TLS12);
-        let refused = Suites::named(&["TLS_RSA_WITH_AES_128_CBC_SHA256"]).expect_err("CBC");
+        let refused = Suites::named(&["TLS_RSA_WITH_AES_128_CBC_SHA256"])
+            .expect_err("a CBC suite should be refused");
         assert!(
             refused
                 .message

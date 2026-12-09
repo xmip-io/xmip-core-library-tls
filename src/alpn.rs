@@ -62,24 +62,27 @@ mod tests {
     /// selecting from `selected`: what each side read as agreed.
     fn agree(offered: &[&[u8]], selected: &[&[u8]]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
+            .expect("a certificate should be there");
         let config = server_config(
             signed.cert.pem().as_bytes(),
             signed.signing_key.serialize_pem().as_bytes(),
         )
-        .expect("server config");
+        .expect("the server's configuration should be made");
         let config = Arc::new(selecting(config, selected));
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let client = Arc::new(offering(configure(roots), offered));
         let (calling, tcp) = connected();
         let near = std::thread::spawn(move || {
-            let mut stream = client_with("localhost", calling, client).expect("client");
+            let mut stream =
+                client_with("localhost", calling, client).expect("a client should begin");
             agreed(&mut stream)
         });
-        let mut far = server(tcp, config).expect("server");
+        let mut far = server(tcp, config).expect("a server should begin");
         let served = agreed(&mut far);
-        let asked = near.join().expect("client thread");
+        let asked = near.join().expect("the client thread should not panic");
         (asked.unwrap_or(None), served.unwrap_or(None))
     }
 

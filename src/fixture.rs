@@ -37,13 +37,15 @@ const CONNECTING: Duration = Duration::from_secs(5);
 /// test's connection, failing it.
 #[must_use]
 pub fn connected() -> (TcpStream, TcpStream) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
-    let address = listener.local_addr().expect("address");
-    let near = TcpStream::connect_timeout(&address, CONNECTING).expect("connected");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local port should bind");
+    let address = listener
+        .local_addr()
+        .expect("the listener should have an address");
+    let near = TcpStream::connect_timeout(&address, CONNECTING).expect("it should connect");
     // bounded: the connection above is in the backlog already
-    let (far, _) = listener.accept().expect("accepted");
-    near.set_nodelay(true).expect("no delay");
-    far.set_nodelay(true).expect("no delay");
+    let (far, _) = listener.accept().expect("a connection should be accepted");
+    near.set_nodelay(true).expect("no delay should be set");
+    far.set_nodelay(true).expect("no delay should be set");
     (near, far)
 }
 
@@ -67,23 +69,31 @@ pub fn handshakes(
     let answering = Arc::clone(server);
     let far = std::thread::spawn(move || {
         for tcp in far {
-            let mut guarded = crate::server(tcp, Arc::clone(&answering)).expect("server");
-            guarded.write_all(b"x").expect("written");
-            guarded.flush().expect("flushed");
+            let mut guarded =
+                crate::server(tcp, Arc::clone(&answering)).expect("a server should begin");
+            guarded.write_all(b"x").expect("it should be written");
+            guarded.flush().expect("the flush should succeed");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the client closes or resets either way; the read only waits for it"
+            )]
             let _ = guarded.read(&mut [0u8; 1]);
         }
     });
     let kinds = near
         .into_iter()
         .map(|tcp| {
-            let mut guarded = client_with("localhost", tcp, Arc::clone(client)).expect("tls");
-            guarded.read_exact(&mut [0u8; 1]).expect("read");
-            guarded.write_all(b"y").expect("written");
-            guarded.flush().expect("flushed");
+            let mut guarded = client_with("localhost", tcp, Arc::clone(client))
+                .expect("a TLS client should begin");
+            guarded
+                .read_exact(&mut [0u8; 1])
+                .expect("the read should succeed");
+            guarded.write_all(b"y").expect("it should be written");
+            guarded.flush().expect("the flush should succeed");
             guarded.conn.handshake_kind()
         })
         .collect();
-    far.join().expect("far end");
+    far.join().expect("the far end should not panic");
     kinds
 }
 
@@ -97,7 +107,8 @@ pub fn handshakes(
 /// When the certificate cannot be made: a test's own, failing it.
 #[must_use]
 pub fn signed(name: &str) -> (String, String) {
-    let signed = rcgen::generate_simple_self_signed(vec![name.to_string()]).expect("signed");
+    let signed =
+        rcgen::generate_simple_self_signed(vec![name.to_string()]).expect("it should be signed");
     let pem = signed.cert.pem();
     (pem.clone(), pem + &signed.signing_key.serialize_pem())
 }
@@ -116,22 +127,29 @@ pub fn pair() -> (
     Sides<rustls::ClientConnection>,
     Sides<rustls::ServerConnection>,
 ) {
-    let signed =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("a certificate");
+    let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+        .expect("a certificate should be there");
     let config = server_config(
         signed.cert.pem().as_bytes(),
         signed.signing_key.serialize_pem().as_bytes(),
     )
-    .expect("server config");
+    .expect("the server's configuration should be made");
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(signed.cert.der().clone()).expect("trusted");
+    roots
+        .add(signed.cert.der().clone())
+        .expect("it should be trusted");
     let (near, far) = connected();
 
     let near = std::thread::spawn(move || {
-        let stream = client_with("localhost", near, Arc::new(configure(roots))).expect("tls");
-        let split = split(stream).expect("split");
+        let stream = client_with("localhost", near, Arc::new(configure(roots)))
+            .expect("a TLS client should begin");
+        let split = split(stream).expect("it should split");
         (split.reading, split.writing)
     });
-    let far = split(server(far, Arc::new(config)).expect("tls")).expect("split");
-    (near.join().expect("client"), (far.reading, far.writing))
+    let far = split(server(far, Arc::new(config)).expect("a TLS client should begin"))
+        .expect("it should split");
+    (
+        near.join().expect("a client should begin"),
+        (far.reading, far.writing),
+    )
 }

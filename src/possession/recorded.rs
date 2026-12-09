@@ -111,6 +111,16 @@ pub struct Recorded {
     secrets: Secrets,
 }
 
+/// Not the secrets, nor the bytes.
+impl core::fmt::Debug for Recorded {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Recorded")
+            .field("read", &self.read.len())
+            .field("written", &self.written.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Recorded {
     /// The transcript a node checks ([`super::proved`]), the secrets
     /// zeroed as this returns.
@@ -136,7 +146,7 @@ impl Handshaking {
     fn begin(binding: [u8; BINDING]) -> Self {
         SECRETS.set(Some(Secrets::default()));
         Self {
-            _armed: bound::Armed::arm(binding),
+            _armed: bound::arm(binding),
         }
     }
 

@@ -183,14 +183,20 @@ mod tests {
     #[test]
     fn a_time_is_read_from_either_form_and_nonsense_is_refused() {
         let epoch = utc("700101000000Z");
-        let (tag, contents, _) = asn1::read(&epoch).expect("read");
-        assert_eq!(time(tag, contents).expect("time"), 0);
+        let (tag, contents, _) = asn1::read(&epoch).expect("the read should succeed");
+        assert_eq!(time(tag, contents).expect("the time should read"), 0);
         let last = utc("491231235959Z");
-        let (tag, contents, _) = asn1::read(&last).expect("read");
-        assert_eq!(time(tag, contents).expect("time"), 2_524_607_999);
+        let (tag, contents, _) = asn1::read(&last).expect("the read should succeed");
+        assert_eq!(
+            time(tag, contents).expect("the time should read"),
+            2_524_607_999
+        );
         let general = asn1::tlv(asn1::GENERALIZED_TIME, b"20500101000000Z");
-        let (tag, contents, _) = asn1::read(&general).expect("read");
-        assert_eq!(time(tag, contents).expect("time"), 2_524_608_000);
+        let (tag, contents, _) = asn1::read(&general).expect("the read should succeed");
+        assert_eq!(
+            time(tag, contents).expect("the time should read"),
+            2_524_608_000
+        );
         assert!(time(UTC_TIME, b"nonsense").is_err());
         assert!(time(UTC_TIME, b"700101000000+").is_err());
     }

@@ -80,7 +80,7 @@ pub fn proved(transcript: &[u8]) -> Result<Proved> {
         .first()
         .ok_or_else(|| TlsError::new("the client's Certificate is empty"))?;
     let mut signature = Reader::new(verify.body);
-    let scheme = u16::try_from(signature.number(2)?).unwrap_or_default();
+    let scheme = signature.u16()?;
     let signed = signature.vector(2)?;
     let content = if hello.tls13 {
         if !TLS13_SCHEMES.contains(&scheme) {
@@ -144,7 +144,8 @@ fn tls13_content(before: &[Message<'_>], suite: u16) -> Result<Vec<u8>> {
     for (at, one) in before.iter().enumerate() {
         if at == 0 && retried {
             let first = aws_lc_rs::digest::digest(algorithm, one.whole);
-            let length = u8::try_from(first.as_ref().len()).unwrap_or_default();
+            let length = u8::try_from(first.as_ref().len())
+                .map_err(|_| TlsError::new("a digest longer than its one-byte length holds"))?;
             hash.update(&[MESSAGE_HASH, 0, 0, length]);
             hash.update(first.as_ref());
         } else {

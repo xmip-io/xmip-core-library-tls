@@ -110,6 +110,16 @@ impl<'a> Reader<'a> {
             .fold(0, |sum, byte| sum << 8 | usize::from(*byte)))
     }
 
+    /// A big-endian number of two bytes: a suite, a scheme.
+    ///
+    /// # Errors
+    ///
+    /// Fewer left.
+    pub fn u16(&mut self) -> Result<u16> {
+        let bytes = self.take(2)?;
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
     /// A vector whose length is a number of `width` bytes before it.
     ///
     /// # Errors
@@ -147,7 +157,7 @@ impl Hello {
         let mut random = [0u8; 32];
         random.copy_from_slice(reader.take(32)?);
         reader.vector(1)?;
-        let suite = u16::try_from(reader.number(2)?).unwrap_or_default();
+        let suite = reader.u16()?;
         reader.take(1)?;
         let mut tls13 = false;
         if !reader.is_empty() {
@@ -185,7 +195,7 @@ mod tests {
         assert_eq!((messages[0].kind, messages[0].body), (1, &[9, 9][..]));
         assert!(whole(&bytes).is_err());
         let mut reader = Reader::new(&[0, 2, 5, 6]);
-        assert_eq!(reader.vector(2).expect("a vector"), [5, 6]);
+        assert_eq!(reader.vector(2).expect("the vector should read"), [5, 6]);
         assert!(reader.is_empty() && reader.take(1).is_err());
     }
 }

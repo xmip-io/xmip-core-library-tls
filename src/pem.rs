@@ -88,18 +88,21 @@ mod tests {
     #[test]
     fn a_key_is_read_under_any_of_its_labels_and_none_is_refused_in_words() {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
+            .expect("a certificate should be there");
         let pkcs8 = signed.signing_key.serialize_pem();
-        let read = private_key(pkcs8.as_bytes()).expect("a key");
+        let read = private_key(pkcs8.as_bytes()).expect("a key should read");
         assert_matches!(read, PrivateKeyDer::Pkcs8(_));
         let der = signed.signing_key.serialize_der();
         let sec1 = codec::pem::encode("EC PRIVATE KEY", &der);
-        let read = private_key(sec1.as_bytes()).expect("a key");
+        let read = private_key(sec1.as_bytes()).expect("a key should read");
         assert_matches!(read, PrivateKeyDer::Sec1(_));
-        let refused = private_key(signed.cert.pem().as_bytes()).expect_err("no key");
+        let refused =
+            private_key(signed.cert.pem().as_bytes()).expect_err("no key should be refused");
         assert!(refused.message.contains("no private key"), "{refused}");
         assert_eq!(
-            chain(signed.cert.pem().as_bytes(), "x").expect("one").len(),
+            chain(signed.cert.pem().as_bytes(), "x")
+                .expect("one should be there")
+                .len(),
             1
         );
         assert!(chain(b"", "the anchors").is_err());

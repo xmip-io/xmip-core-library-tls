@@ -15,6 +15,7 @@
 //! 2026-10-19: the reading lived in `xmip-core-authenticate`, where a
 //! transport writing what it read could not reach it.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::Result;
@@ -50,6 +51,7 @@ impl Name {
         }
 
         push(&mut attributes, &part);
+        attributes.sort();
         Self { attributes }
     }
 
@@ -111,7 +113,7 @@ impl Name {
                     || format!("#{}", codec::hex::encode(&attribute.value)),
                     ToString::to_string,
                 );
-                (short(&asn1::dotted(&attribute.kind)), value)
+                (short(&asn1::dotted(&attribute.kind)).into_owned(), value)
             })
             .collect();
         attributes.sort();
@@ -127,13 +129,21 @@ impl fmt::Display for Name {
                 f.write_str(",")?;
             }
 
-            write!(f, "{kind}={}", value.replace(',', "\\,"))?;
+            write!(f, "{kind}=")?;
+            // A comma inside a value is escaped, as `parse` reads it.
+            for (index, segment) in value.split(',').enumerate() {
+                if index > 0 {
+                    f.write_str("\\,")?;
+                }
+                f.write_str(segment)?;
+            }
         }
 
         Ok(())
     }
 }
 
+/// `part`, `TYPE=value`, onto `attributes`, its type the short name.
 fn push(attributes: &mut Vec<(String, String)>, part: &str) {
     let part = part.trim();
 
@@ -142,14 +152,14 @@ fn push(attributes: &mut Vec<(String, String)>, part: &str) {
     }
 
     let (kind, value) = part.split_once('=').unwrap_or((part, ""));
-    attributes.push((short(kind.trim()).to_uppercase(), value.trim().to_string()));
-    attributes.sort();
+    attributes.push((short(kind.trim()).into_owned(), value.trim().to_string()));
 }
 
-/// The short name for the attribute types a subject commonly carries; a
-/// dotted OID stands for the rest, and a short name already given stays.
-fn short(kind: &str) -> String {
-    match kind {
+/// The short name for the attribute types a subject commonly carries, in
+/// capitals; a dotted OID stands for the rest, and a short name already
+/// given stays.
+fn short(kind: &str) -> Cow<'_, str> {
+    Cow::Borrowed(match kind {
         "2.5.4.3" => "CN",
         "2.5.4.4" => "SN",
         "2.5.4.5" => "SERIALNUMBER",
@@ -164,9 +174,8 @@ fn short(kind: &str) -> String {
         "0.9.2342.19200300.100.1.1" => "UID",
         "0.9.2342.19200300.100.1.25" => "DC",
         "1.2.840.113549.1.9.1" => "EMAILADDRESS",
-        other => return other.to_uppercase(),
-    }
-    .to_string()
+        other => return Cow::Owned(other.to_uppercase()),
+    })
 }
 
 #[cfg(test)]
@@ -229,7 +238,8 @@ mod tests {
 
     #[test]
     fn a_certificate_is_read_for_its_subject_and_its_issuer_in_one_order() {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new())
+            .expect("the parameters should read");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         params
             .distinguished_name
@@ -237,19 +247,21 @@ mod tests {
         params
             .distinguished_name
             .push(rcgen::DnType::CommonName, "Party CA");
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = rcgen::KeyPair::generate().expect("a key should read");
         let authority = rcgen::Issuer::new(params, key);
-        let leaf_key = rcgen::KeyPair::generate().expect("a key");
-        let mut leaf =
-            rcgen::CertificateParams::new(vec!["party-x.example".into()]).expect("params");
+        let leaf_key = rcgen::KeyPair::generate().expect("a key should read");
+        let mut leaf = rcgen::CertificateParams::new(vec!["party-x.example".into()])
+            .expect("the parameters should read");
         leaf.distinguished_name = rcgen::DistinguishedName::new();
         leaf.distinguished_name
             .push(rcgen::DnType::CommonName, "party-x.example");
-        let leaf = leaf.signed_by(&leaf_key, &authority).expect("issued");
+        let leaf = leaf
+            .signed_by(&leaf_key, &authority)
+            .expect("it should be issued");
 
-        let subject = Name::subject_of(leaf.der()).expect("a subject");
+        let subject = Name::subject_of(leaf.der()).expect("a subject should read");
         assert_eq!(subject.to_string(), "CN=party-x.example");
-        let issuer = Name::issuer_of(leaf.der()).expect("an issuer");
+        let issuer = Name::issuer_of(leaf.der()).expect("an issuer should read");
         assert_eq!(issuer.to_string(), "CN=Party CA,O=Party X");
         assert_eq!(issuer, Name::parse("O=Party X, CN=Party CA"));
         assert!(Name::subject_of(b"not a certificate").is_err());

@@ -236,13 +236,15 @@ mod tests {
     fn a_login_keeps_the_name_and_trusts_through_a_configuration_of_its_own() {
         let mut roots = rustls::RootCertStore::empty();
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
-        roots.add(signed.cert.der().clone()).expect("trusted");
+            .expect("a certificate should be there");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let shared = Arc::new(crate::configure(roots));
         let settings = ClientSettings::trusting(Arc::clone(&shared)).named("localhost");
-        let first = settings.login().expect("a login");
-        let second = settings.login().expect("a login");
-        let held = |one: &ClientSettings| Arc::clone(one.trust().expect("trust"));
+        let first = settings.login().expect("a login should succeed");
+        let second = settings.login().expect("a login should succeed");
+        let held = |one: &ClientSettings| Arc::clone(one.trust().expect("the trust should be set"));
 
         assert!(!Arc::ptr_eq(&held(&first), &shared), "not the shared one");
         assert!(!Arc::ptr_eq(&held(&first), &held(&second)), "one a login");
@@ -254,14 +256,19 @@ mod tests {
     #[test]
     fn a_configuration_built_elsewhere_is_narrowed_only_from_its_anchors() {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
+            .expect("a certificate should be there");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let foreign = ClientSettings::trusting(Arc::new(crate::configure(roots)));
-        let suites = Suites::named(&["TLS_AES_128_GCM_SHA256"]).expect("spoken");
-        let refused = foreign.offering(&suites).expect_err("no anchors");
+        let suites = Suites::named(&["TLS_AES_128_GCM_SHA256"]).expect("it should be spoken");
+        let refused = foreign
+            .offering(&suites)
+            .expect_err("no anchors should be refused");
         assert!(refused.message.contains("give it its anchors"), "{refused}");
-        let anchored = ClientSettings::anchored(signed.cert.pem().as_bytes()).expect("anchored");
+        let anchored =
+            ClientSettings::anchored(signed.cert.pem().as_bytes()).expect("it should be anchored");
         assert!(anchored.offering(&suites).is_ok());
         assert!(anchored.indicating("to2e-qmgr1.chl.mq.ibm.com").is_ok());
         assert!(ClientSettings::anchored(b"").is_err(), "no anchor");
@@ -277,26 +284,32 @@ mod tests {
             server_secret.as_bytes(),
             client.as_bytes(),
         )
-        .expect("the server's identity");
-        let served = Arc::new(identity.server().expect("mutual TLS"));
+        .expect("the server's identity should be made");
+        let served = Arc::new(identity.server().expect("mutual TLS should be set"));
         let trusting = ClientSettings::anchored(anchor.as_bytes())
-            .expect("anchored")
+            .expect("it should be anchored")
             .named("localhost");
         let answered = |settings: ClientSettings| {
             let (near, far) = crate::fixture::connected();
             let client = std::thread::spawn(move || {
-                let mut guarded = settings.client("127.0.0.1", near).expect("begun");
+                let mut guarded = settings.client("127.0.0.1", near).expect("it should begin");
                 crate::alpn::agreed(&mut guarded).map(|_| ())
             });
             let answered = crate::peer::handshaken(far, Arc::clone(&served));
-            let _ = client.join().expect("the client");
-            answered.map(|guarded| crate::Peer::of(&guarded.conn).expect("read"))
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the client's own outcome is not what this test asks"
+            )]
+            let _ = client.join().expect("the client should not panic");
+            answered.map(|guarded| crate::Peer::of(&guarded.conn).expect("the read should succeed"))
         };
 
         let presented = trusting
             .presenting(client_secret.as_bytes())
-            .expect("presenting");
-        let peer = answered(presented).expect("admitted").expect("a peer");
+            .expect("it should present");
+        let peer = answered(presented)
+            .expect("it should be admitted")
+            .expect("a peer should be there");
         assert_eq!(
             peer.fingerprint,
             crate::peer::fingerprint(&pem_der(&client))
@@ -307,18 +320,20 @@ mod tests {
         ));
         let stranger = trusting
             .presenting(stranger_secret.as_bytes())
-            .expect("presenting");
+            .expect("it should present");
         assert!(matches!(
             answered(stranger),
             Err(crate::peer::Unanswered::Refused(_))
         ));
-        let refused = trusting.presenting(client.as_bytes()).expect_err("no key");
+        let refused = trusting
+            .presenting(client.as_bytes())
+            .expect_err("no key should be refused");
         assert!(refused.message.contains("no private key"), "{refused}");
     }
 
     /// The DER of the one certificate `pem` holds.
     fn pem_der(pem: &str) -> Vec<u8> {
-        crate::pem::chain(pem.as_bytes(), "a certificate").expect("one")[0].to_vec()
+        crate::pem::chain(pem.as_bytes(), "a certificate").expect("one should be there")[0].to_vec()
     }
 
     /// What a server of `localhost` accepting `accepted` alone heard of a
@@ -337,23 +352,23 @@ mod tests {
             server_secret.as_bytes(),
             anchor.as_bytes(),
         )
-        .expect("the server's identity")
-        .offering(Suites::named(accepted).expect("spoken"));
-        let served = Arc::new(identity.server_asking().expect("asking"));
+        .expect("the server's identity should be made")
+        .offering(Suites::named(accepted).expect("it should be spoken"));
+        let served = Arc::new(identity.server_asking().expect("the asking should succeed"));
         let settings = ClientSettings::anchored(anchor.as_bytes())
             .and_then(|anchored| anchored.named(name).indicating(indicated))
             .and_then(|indicating| indicating.offering(&Suites::named(offered)?))
-            .expect("narrowed");
+            .expect("it should be narrowed");
         let (near, far) = crate::fixture::connected();
         let answering = std::thread::spawn(move || {
-            let mut guarded = crate::server(far, served).expect("begun");
+            let mut guarded = crate::server(far, served).expect("it should begin");
             let agreed = crate::suite::agreed(&mut guarded).ok();
             (crate::peer::indicated(&guarded.conn), agreed)
         });
         let mut guarded = settings.client("127.0.0.1", near)?;
         let agreed = crate::suite::agreed(&mut guarded);
         drop(guarded);
-        let (heard, _) = answering.join().expect("the server");
+        let (heard, _) = answering.join().expect("the server should not panic");
         agreed.map(|suite| (heard, suite))
     }
 
@@ -361,13 +376,13 @@ mod tests {
     fn a_narrowed_client_indicates_its_own_name_and_agrees_only_what_it_offers() {
         let channel = "to2e-qmgr1.chl.mq.ibm.com";
         let aes = "TLS_AES_128_GCM_SHA256";
-        let agreed = narrowed(&[aes], &[aes], channel, "localhost").expect("agreed");
+        let agreed = narrowed(&[aes], &[aes], channel, "localhost").expect("it should be agreed");
         assert_eq!(agreed, (Some(channel.to_string()), aes));
         let refused = narrowed(&[aes], &["TLS_AES_256_GCM_SHA384"], channel, "localhost")
-            .expect_err("no suite in common");
+            .expect_err("no suite in common should be refused");
         assert!(refused.message.contains("tls handshake"), "{refused}");
         let elsewhere = narrowed(&[aes], &[aes], channel, "elsewhere")
-            .expect_err("checked for its own name, not the one indicated");
+            .expect_err("the name should be checked as its own, not the one indicated");
         assert!(elsewhere.message.contains("certificate"), "{elsewhere}");
     }
 }

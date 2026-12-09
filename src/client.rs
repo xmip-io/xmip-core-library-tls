@@ -168,6 +168,10 @@ fn native_roots() -> Result<rustls::RootCertStore> {
     for certificate in rustls_native_certs::load_native_certs().certs {
         // One unparsable certificate is not a reason to refuse every other
         // certificate in the store.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "one unparsable certificate is skipped, as said above"
+        )]
         let _ = roots.add(certificate);
     }
 
@@ -193,15 +197,18 @@ mod tests {
         let Ok(plain) = native(&[]) else {
             // A machine without a trust store has nothing to keep; the
             // refusal is the one the store's absence gives.
-            let refused = native(&[]).expect_err("no store");
+            let refused = native(&[]).expect_err("no store should be refused");
             assert!(refused.message.contains("trust store"), "{refused}");
             return;
         };
-        let offering = native(&[b"h2", b"http/1.1"]).expect("offering");
-        assert!(Arc::ptr_eq(&plain, &native(&[]).expect("again")));
+        let offering = native(&[b"h2", b"http/1.1"]).expect("the offer should be made");
+        assert!(Arc::ptr_eq(
+            &plain,
+            &native(&[]).expect("it should succeed again")
+        ));
         assert!(Arc::ptr_eq(
             &offering,
-            &native(&[b"h2", b"http/1.1"]).expect("again")
+            &native(&[b"h2", b"http/1.1"]).expect("it should succeed again")
         ));
         assert!(!Arc::ptr_eq(&plain, &offering));
         let native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -213,18 +220,20 @@ mod tests {
     #[test]
     fn a_kept_configuration_resumes_nothing_from_a_server_that_offers_it() {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
-        let key =
-            crate::pem::private_key(signed.signing_key.serialize_pem().as_bytes()).expect("a key");
+            .expect("a certificate should be there");
+        let key = crate::pem::private_key(signed.signing_key.serialize_pem().as_bytes())
+            .expect("a key should read");
         // A server of rustls's defaults: a session cache, and tickets sent.
         let resuming = rustls::ServerConfig::builder_with_provider(crate::provider())
             .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-            .expect("versions")
+            .expect("the versions should be set")
             .with_no_client_auth()
             .with_single_cert(vec![signed.cert.der().clone()], key)
-            .expect("server config");
+            .expect("the server's configuration should be made");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let kept = Arc::new(configure(roots));
 
         let full = Some(rustls::HandshakeKind::Full);
@@ -234,29 +243,35 @@ mod tests {
     #[test]
     fn a_given_trust_store_is_trusted_and_without_one_the_systems_is() {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
+            .expect("a certificate should be there");
         let served = Arc::new(
             server_config(
                 signed.cert.pem().as_bytes(),
                 signed.signing_key.serialize_pem().as_bytes(),
             )
-            .expect("server config"),
+            .expect("the server's configuration should be made"),
         );
         let (near, far): (Vec<_>, Vec<_>) = (0..2).map(|_| connected()).unzip();
         let far = std::thread::spawn(move || {
             for tcp in far {
-                let mut guarded = server(tcp, Arc::clone(&served)).expect("server");
+                let mut guarded = server(tcp, Arc::clone(&served)).expect("a server should begin");
                 if guarded
                     .write_all(b"x")
                     .and_then(|()| guarded.flush())
                     .is_ok()
                 {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the read only waits for the client's close or reset"
+                    )]
                     let _ = guarded.read(&mut [0u8; 1]);
                 }
             }
         });
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let given = Arc::new(configure(roots));
         let mut near = near.into_iter();
         let mut byte = [0u8; 1];
@@ -264,21 +279,21 @@ mod tests {
         // Checked for the name the settings give, not the address reached.
         let mut trusted = crate::ClientSettings::trusting(given)
             .named("localhost")
-            .client("127.0.0.1", near.next().expect("one"))
-            .expect("tls");
+            .client("127.0.0.1", near.next().expect("one should be there"))
+            .expect("a TLS client should begin");
         trusted
             .read_exact(&mut byte)
-            .expect("the given store trusts the server");
-        trusted.write_all(b"y").expect("written");
-        trusted.flush().expect("flushed");
+            .expect("the given store should trust the server");
+        trusted.write_all(b"y").expect("it should be written");
+        trusted.flush().expect("the flush should succeed");
         drop(trusted);
         // The operating system's store does not hold a self-signed
         // certificate made a moment ago: refused at the handshake, or before
         // it on a machine without a store.
         let refused = crate::ClientSettings::native()
-            .client("localhost", near.next().expect("two"))
+            .client("localhost", near.next().expect("two should be there"))
             .map_or(true, |mut system| system.read_exact(&mut byte).is_err());
-        far.join().expect("far end");
+        far.join().expect("the far end should not panic");
 
         assert!(
             refused,
