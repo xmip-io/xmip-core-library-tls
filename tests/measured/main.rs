@@ -13,54 +13,71 @@
 //!   under a millisecond more than one resumed by rustls's defaults
 //!   (`resumption`).
 
+// The helpers beside the tests are test code, under the test allowances.
+#[cfg(test)]
 mod possession;
+#[cfg(test)]
 mod resumption;
 
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use rcgen::{CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair};
 use xcore::fastest::FIVE;
 use xcore::latency::at_once;
-use xmip_core_library_tls::Identity;
 use xmip_core_library_tls::fixture::pair;
 
-/// What one test authority issued, PEM: its own certificate, and a
-/// server's for `localhost` and a client's, each a certificate and its key.
-struct Issued {
-    authority: String,
-    server: (String, String),
-    client: (String, String),
-}
+use issued::Issued;
 
-impl Issued {
-    fn new() -> Self {
-        let authority_key = KeyPair::generate().expect("a key");
-        let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
-        params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let authority = CertifiedIssuer::self_signed(params, authority_key).expect("an authority");
-        let issue = |purpose: ExtendedKeyUsagePurpose, name: &str| {
-            let key = KeyPair::generate().expect("a key");
-            let mut params = CertificateParams::new(vec![name.to_string()]).expect("params");
-            params.extended_key_usages = vec![purpose];
-            let issued = params.signed_by(&key, &authority).expect("issued");
-            (issued.pem(), key.serialize_pem())
-        };
-        Self {
-            server: issue(ExtendedKeyUsagePurpose::ServerAuth, "localhost"),
-            client: issue(ExtendedKeyUsagePurpose::ClientAuth, "alice"),
-            authority: authority.pem(),
-        }
+/// What one test authority issued, written once for the two timings that
+/// need one.
+#[cfg(test)]
+mod issued {
+    use rcgen::{CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+    use xmip_core_library_tls::Identity;
+
+    /// What one test authority issued, PEM: its own certificate, and a
+    /// server's for `localhost` and a client's, each a certificate and its
+    /// key.
+    pub(crate) struct Issued {
+        pub(crate) authority: String,
+        pub(crate) server: (String, String),
+        pub(crate) client: (String, String),
     }
 
-    /// The identity of `(certificate, key)`, trusting the authority.
-    fn identity(&self, (certificate, key): &(String, String)) -> Identity {
-        Identity::from_pem(
-            certificate.as_bytes(),
-            key.as_bytes(),
-            self.authority.as_bytes(),
-        )
-        .expect("an identity")
+    impl Issued {
+        pub(crate) fn new() -> Self {
+            let authority_key = KeyPair::generate().expect("a key should read");
+            let mut params =
+                CertificateParams::new(Vec::<String>::new()).expect("the parameters should read");
+            params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let authority = CertifiedIssuer::self_signed(params, authority_key)
+                .expect("an authority should be issued");
+            let issue = |purpose: ExtendedKeyUsagePurpose, name: &str| {
+                let key = KeyPair::generate().expect("a key should read");
+                let mut params = CertificateParams::new(vec![name.to_string()])
+                    .expect("the parameters should read");
+                params.extended_key_usages = vec![purpose];
+                let issued = params
+                    .signed_by(&key, &authority)
+                    .expect("it should be issued");
+                (issued.pem(), key.serialize_pem())
+            };
+            Self {
+                server: issue(ExtendedKeyUsagePurpose::ServerAuth, "localhost"),
+                client: issue(ExtendedKeyUsagePurpose::ClientAuth, "alice"),
+                authority: authority.pem(),
+            }
+        }
+
+        /// The identity of `(certificate, key)`, trusting the authority.
+        pub(crate) fn identity(&self, (certificate, key): &(String, String)) -> Identity {
+            Identity::from_pem(
+                certificate.as_bytes(),
+                key.as_bytes(),
+                self.authority.as_bytes(),
+            )
+            .expect("an identity should be made")
+        }
     }
 }
 
@@ -71,7 +88,9 @@ fn a_write_is_not_held_up_by_a_read_waiting_on_the_same_connection() {
     // The near side waits to read on its own thread, holding nothing.
     let waiting = std::thread::spawn(move || {
         let mut heard = [0u8; 5];
-        near_reading.read_exact(&mut heard).expect("heard");
+        near_reading
+            .read_exact(&mut heard)
+            .expect("it should be heard");
         heard
     });
     std::thread::sleep(Duration::from_millis(20));
@@ -80,8 +99,10 @@ fn a_write_is_not_held_up_by_a_read_waiting_on_the_same_connection() {
     // busy machine preempted in some only (`xcore::latency::at_once`). It
     // waits on no wake, so no plain wake is measured beside it.
     let ((), fastest, _) = at_once("a write while a read waits", || {
-        near_writing.write_all(b"wants").expect("written");
-        near_writing.flush().expect("flushed");
+        near_writing
+            .write_all(b"wants")
+            .expect("it should be written");
+        near_writing.flush().expect("the flush should succeed");
     });
     assert!(
         fastest < Duration::from_millis(100),
@@ -89,7 +110,14 @@ fn a_write_is_not_held_up_by_a_read_waiting_on_the_same_connection() {
     );
 
     let mut asked = [0u8; 5 * FIVE];
-    far_reading.read_exact(&mut asked).expect("asked");
-    far_writing.write_all(b"event").expect("answered");
-    assert_eq!(&waiting.join().expect("near reader"), b"event");
+    far_reading
+        .read_exact(&mut asked)
+        .expect("it should be asked");
+    far_writing
+        .write_all(b"event")
+        .expect("it should be answered");
+    assert_eq!(
+        &waiting.join().expect("the near reader should be there"),
+        b"event"
+    );
 }

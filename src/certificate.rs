@@ -54,8 +54,8 @@ impl Certificate {
     /// Where it is not a certificate, in words.
     pub fn read(der: &[u8]) -> Result<Self> {
         let (certificate, _) = asn1::expect(der, SEQUENCE)?;
-        let (_, contents, after) = asn1::read(certificate)?;
-        let signed = certificate[..certificate.len() - after.len()].to_vec();
+        let (signed, after) = whole(certificate)?;
+        let (_, contents, _) = asn1::read(signed)?;
         let (_, rest) = asn1::expect(after, SEQUENCE)?;
         let (bits, _) = asn1::expect(rest, BIT_STRING)?;
         let signature = match bits.split_first() {
@@ -91,13 +91,13 @@ impl Certificate {
             after = next;
         }
         Ok(Self {
-            signed,
+            signed: signed.to_vec(),
             serial: serial.to_vec(),
-            issuer,
-            subject,
+            issuer: issuer.to_vec(),
+            subject: subject.to_vec(),
             not_before: time(first_tag, first)?,
             not_after: time(second_tag, second)?,
-            public_key_info,
+            public_key_info: public_key_info.to_vec(),
             extensions,
             signature,
         })
@@ -264,9 +264,12 @@ pub fn verify(point: &[u8], message: &[u8], signature: &[u8]) -> bool {
 }
 
 /// The element `bytes` opens with, whole, and what follows it.
-fn whole(bytes: &[u8]) -> Result<(Vec<u8>, &[u8])> {
+fn whole(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
     let (_, _, after) = asn1::read(bytes)?;
-    Ok((bytes[..bytes.len() - after.len()].to_vec(), after))
+    // `after` ends `bytes`: what is before it is the element.
+    bytes
+        .split_at_checked(bytes.len().saturating_sub(after.len()))
+        .ok_or_else(|| TlsError::new("the certificate's element does not end where it says"))
 }
 
 /// Every extension `Extensions` holds.

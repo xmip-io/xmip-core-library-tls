@@ -21,12 +21,12 @@ const ROUNDS: usize = 40 * FIVE;
 fn moved(from: &mut Connection, to: &mut Connection) {
     let mut wire = Vec::new();
     while from.wants_write() {
-        from.write_tls(&mut wire).expect("written");
+        from.write_tls(&mut wire).expect("it should be written");
     }
     let mut unread = wire.as_slice();
     while !unread.is_empty() {
-        to.read_tls(&mut unread).expect("read");
-        to.process_new_packets().expect("processed");
+        to.read_tls(&mut unread).expect("the read should succeed");
+        to.process_new_packets().expect("it should be processed");
     }
 }
 
@@ -36,13 +36,14 @@ fn moved(from: &mut Connection, to: &mut Connection) {
 /// handshake — its tickets, where it sends any — reaches the client before
 /// the next.
 fn shaken(client: &Arc<ClientConfig>, server: &Arc<ServerConfig>) -> (Duration, HandshakeKind) {
-    let name = "localhost".try_into().expect("a name");
+    let name = "localhost".try_into().expect("a name should read");
     let began = Instant::now();
     let mut near = Connection::from(
-        rustls::ClientConnection::new(Arc::clone(client), name).expect("a client"),
+        rustls::ClientConnection::new(Arc::clone(client), name).expect("a client should begin"),
     );
-    let mut far =
-        Connection::from(rustls::ServerConnection::new(Arc::clone(server)).expect("a server"));
+    let mut far = Connection::from(
+        rustls::ServerConnection::new(Arc::clone(server)).expect("a server should begin"),
+    );
     for _ in 0..8 {
         if !near.is_handshaking() && !far.is_handshaking() {
             break;
@@ -53,7 +54,10 @@ fn shaken(client: &Arc<ClientConfig>, server: &Arc<ServerConfig>) -> (Duration, 
     let took = began.elapsed();
     assert!(!near.is_handshaking() && !far.is_handshaking(), "done");
     moved(&mut far, &mut near);
-    (took, near.handshake_kind().expect("a handshake"))
+    (
+        took,
+        near.handshake_kind().expect("a handshake should complete"),
+    )
 }
 
 /// `server` and `client` given rustls's defaults back: a server's session
@@ -64,7 +68,7 @@ fn resuming(
 ) -> (Arc<ServerConfig>, Arc<ClientConfig>) {
     let defaults = ServerConfig::builder_with_provider(xmip_core_library_tls::provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-        .expect("versions")
+        .expect("the versions should be set")
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::server::ResolvesServerCertUsingSni::new()));
     let mut server = server.clone();
@@ -102,14 +106,21 @@ fn compared(client: &ClientConfig, server: &ServerConfig) -> [Vec<Duration>; 2] 
 fn a_full_handshake_costs_under_a_millisecond_more_than_a_resumed_one() {
     let issued = Issued::new();
     let mutual = compared(
-        &issued.identity(&issued.client).client().expect("a client"),
-        &issued.identity(&issued.server).server().expect("a server"),
+        &issued
+            .identity(&issued.client)
+            .client()
+            .expect("a client should begin"),
+        &issued
+            .identity(&issued.server)
+            .server()
+            .expect("a server should begin"),
     );
     let (certificate, key) = &issued.server;
     let alone = compared(
-        &xmip_core_library_tls::trusting(issued.authority.as_bytes()).expect("a client"),
+        &xmip_core_library_tls::trusting(issued.authority.as_bytes())
+            .expect("a client should begin"),
         &xmip_core_library_tls::server_config(certificate.as_bytes(), key.as_bytes())
-            .expect("a server"),
+            .expect("a server should begin"),
     );
 
     for (what, [full, resumed]) in [("mutual TLS", mutual), ("the server alone", alone)] {

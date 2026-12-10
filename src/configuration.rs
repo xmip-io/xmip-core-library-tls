@@ -59,29 +59,43 @@ const LOGIN: usize = 1;
 /// A server built from `provider`, accepting `suites` alone where given,
 /// at the versions they belong to, presenting `presented` and verifying a
 /// client by `verifier`: it stores no session and sends no ticket.
+///
+/// # Errors
+///
+/// Where the provider holds no suite of those versions.
 pub(crate) fn server(
     provider: Arc<CryptoProvider>,
     suites: Option<&Suites>,
     verifier: Arc<dyn ClientCertVerifier>,
     presented: Arc<CertifiedKey>,
-) -> rustls::ServerConfig {
+) -> Result<rustls::ServerConfig> {
     let mut config = rustls::ServerConfig::builder_with_provider(offering(provider, suites))
         .with_protocol_versions(suites.map_or(rustls::DEFAULT_VERSIONS, Suites::versions))
-        .unwrap_or_else(|_| unreachable!("the suites' own versions are always supported"))
+        .map_err(|failure| TlsError::new(format!("the suites accepted: {failure}")))?
         .with_client_cert_verifier(verifier)
         .with_cert_resolver(Arc::new(SingleCertAndKey::from(presented)));
     config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
-    config
+    Ok(config)
 }
 
 /// A client checking a server against `roots` and, where it has one,
 /// presenting `presented` when asked: it keeps no session to resume, only
 /// the group each server chose ([`Hinted`]).
+///
+/// # Panics
+///
+/// Where rustls refuses the default versions, which it does only for a
+/// provider with no suite of theirs: [`crate::provider`] has every one.
 pub(crate) fn client(
     roots: impl Into<Arc<rustls::RootCertStore>>,
     presented: Option<Arc<CertifiedKey>>,
 ) -> rustls::ClientConfig {
+    #[expect(
+        clippy::unreachable,
+        reason = "the default versions and the provider's own suites always agree; a \
+                  ClientConfig is returned to callers of `configure` across the estate"
+    )]
     let trusting = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)
         .unwrap_or_else(|_| unreachable!("the default versions are always supported"))
@@ -171,6 +185,11 @@ pub(crate) fn checking(
     verifier: &Arc<WebPkiServerVerifier>,
     name: &str,
 ) -> Result<rustls::ClientConfig> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "rustls's InvalidDnsNameError says only that the name is not one, which the \
+                  refusal says"
+    )]
     let name = ServerName::try_from(name.to_string())
         .map_err(|_| TlsError::new(format!("a server name tls cannot use: {name}")))?;
     let mut checking = config.clone();
@@ -232,15 +251,17 @@ mod tests {
     /// the certificate with its key, as `provider` loads them.
     fn signed(provider: &CryptoProvider) -> (rustls::RootCertStore, Arc<CertifiedKey>) {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
+            .expect("a certificate should be there");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let presented = crate::pem::certified(
             signed.cert.pem().as_bytes(),
             signed.signing_key.serialize_pem().as_bytes(),
             provider,
         )
-        .expect("a certificate and key");
+        .expect("a certificate and key should be issued");
         (roots, Arc::new(presented))
     }
 
@@ -251,7 +272,7 @@ mod tests {
         // them: a session cache, and tickets sent.
         let resuming = rustls::ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-            .expect("versions")
+            .expect("the versions should be set")
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(SingleCertAndKey::from(presented)));
         let resuming = Arc::new(resuming);
@@ -281,7 +302,8 @@ mod tests {
             None,
             Arc::new(rustls::server::NoClientAuth),
             presented,
-        );
+        )
+        .expect("a server of one group should be built");
         let kept = Arc::new(client(roots, None));
 
         let retried = Some(rustls::HandshakeKind::FullWithHelloRetryRequest);
@@ -292,8 +314,8 @@ mod tests {
     /// this one, before its first `#[cfg(test)]`, and every test file left
     /// out: what a production build compiles.
     fn production(folder: &Path, found: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(folder).expect("the source folder") {
-            let path = entry.expect("an entry").path();
+        for entry in std::fs::read_dir(folder).expect("the source folder should read") {
+            let path = entry.expect("an entry should be there").path();
             if path.is_dir() {
                 production(&path, found);
                 continue;
@@ -303,7 +325,7 @@ mod tests {
             if !rust || matches!(name, Some("configuration.rs" | "tests.rs")) {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).expect("a source file");
+            let text = std::fs::read_to_string(&path).expect("a source file should read");
             let code = text
                 .split("\n#[cfg(test)]")
                 .next()

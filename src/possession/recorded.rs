@@ -79,8 +79,10 @@ struct Recording<'a> {
 impl Read for Recording<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let read = self.socket.read(buf)?;
-        if self.read.len() + read <= MOST {
-            self.read.extend_from_slice(&buf[..read]);
+        if let Some(came) = buf.get(..read)
+            && self.read.len().saturating_add(read) <= MOST
+        {
+            self.read.extend_from_slice(came);
         }
         Ok(read)
     }
@@ -89,8 +91,10 @@ impl Read for Recording<'_> {
 impl Write for Recording<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let written = self.socket.write(buf)?;
-        if self.written.len() + written <= MOST {
-            self.written.extend_from_slice(&buf[..written]);
+        if let Some(went) = buf.get(..written)
+            && self.written.len().saturating_add(written) <= MOST
+        {
+            self.written.extend_from_slice(went);
         }
         Ok(written)
     }
@@ -109,6 +113,16 @@ pub struct Recorded {
     read: Vec<u8>,
     written: Vec<u8>,
     secrets: Secrets,
+}
+
+/// Not the secrets, nor the bytes.
+impl core::fmt::Debug for Recorded {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Recorded")
+            .field("read", &self.read.len())
+            .field("written", &self.written.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Recorded {
@@ -136,7 +150,7 @@ impl Handshaking {
     fn begin(binding: [u8; BINDING]) -> Self {
         SECRETS.set(Some(Secrets::default()));
         Self {
-            _armed: bound::Armed::arm(binding),
+            _armed: bound::arm(binding),
         }
     }
 

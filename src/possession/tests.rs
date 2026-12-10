@@ -28,15 +28,20 @@ struct Parties {
 }
 
 fn parties() -> Parties {
-    let authority_key = KeyPair::generate().expect("a key");
-    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
+    let authority_key = KeyPair::generate().expect("a key should read");
+    let mut params =
+        CertificateParams::new(Vec::<String>::new()).expect("the parameters should read");
     params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let authority = CertifiedIssuer::self_signed(params, authority_key).expect("an authority");
+    let authority =
+        CertifiedIssuer::self_signed(params, authority_key).expect("an authority should be issued");
     let issue = |purpose: ExtendedKeyUsagePurpose, name: &str| {
-        let key = KeyPair::generate().expect("a key");
-        let mut params = CertificateParams::new(vec![name.to_string()]).expect("params");
+        let key = KeyPair::generate().expect("a key should read");
+        let mut params =
+            CertificateParams::new(vec![name.to_string()]).expect("the parameters should read");
         params.extended_key_usages = vec![purpose];
-        let issued = params.signed_by(&key, &authority).expect("issued");
+        let issued = params
+            .signed_by(&key, &authority)
+            .expect("it should be issued");
         (issued, key)
     };
     let (server, server_key) = issue(ExtendedKeyUsagePurpose::ServerAuth, "localhost");
@@ -46,7 +51,7 @@ fn parties() -> Parties {
         server_key.serialize_pem().as_bytes(),
         authority.pem().as_bytes(),
     )
-    .expect("the server's identity");
+    .expect("the server's identity should be made");
     Parties {
         server: identity,
         server_leaf: server.der().to_vec(),
@@ -60,6 +65,10 @@ fn parties() -> Parties {
 /// A browser's handshake at the given versions and key exchange groups,
 /// presenting the client certificate or none, against a proving server
 /// whose random is bound to `bound`: the transcript the server recovered.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test's own setting up fails the test; the Result is the transcript's recovery"
+)]
 fn handshake(
     parties: &Parties,
     versions: &[&'static rustls::SupportedProtocolVersion],
@@ -67,32 +76,34 @@ fn handshake(
     presenting: bool,
     bound: [u8; super::BINDING],
 ) -> Result<Vec<u8>> {
-    let config = Arc::new(proving(&parties.server).expect("proving"));
+    let config = Arc::new(proving(&parties.server).expect("the proving should succeed"));
     let provider = Arc::new(rustls::crypto::CryptoProvider {
         kx_groups: groups.to_vec(),
         ..(*crate::provider()).clone()
     });
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(parties.authority.clone()).expect("trusted");
+    roots
+        .add(parties.authority.clone())
+        .expect("it should be trusted");
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)
-        .expect("versions")
+        .expect("the versions should be set")
         .with_root_certificates(roots);
     let client = if presenting {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(parties.client.1.clone()));
         builder
             .with_client_auth_cert(vec![parties.client.0.clone()], key)
-            .expect("a client certificate")
+            .expect("a client certificate should be issued")
     } else {
         builder.with_no_client_auth()
     };
     let (mut near, tcp) = connected();
     let browser = std::thread::spawn(move || {
         near.set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("bounded");
-        let name = "localhost".try_into().expect("a name");
+            .expect("the timeout should be set");
+        let name = "localhost".try_into().expect("a name should read");
         let mut connection =
-            rustls::ClientConnection::new(Arc::new(client), name).expect("a session");
+            rustls::ClientConnection::new(Arc::new(client), name).expect("a session should begin");
         while connection.is_handshaking() {
             if connection.complete_io(&mut near).is_err() {
                 break;
@@ -100,10 +111,10 @@ fn handshake(
         }
     });
     tcp.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("bounded");
-    let (_, recorded) = handshaken(tcp, config, bound).expect("handshaken");
+        .expect("the timeout should be set");
+    let (_, recorded) = handshaken(tcp, config, bound).expect("the handshake should complete");
     let transcript = recorded.transcript();
-    browser.join().expect("the browser");
+    browser.join().expect("the browser should not panic");
     transcript
 }
 
@@ -127,8 +138,9 @@ fn every_version_binds_the_random_and_the_browsers_key_is_proven_to_hold_it() {
         (TLS12, &[X25519], false),
     ];
     for (versions, groups, tls13) in cases {
-        let transcript = handshake(&parties, versions, groups, true, bound).expect("a transcript");
-        let proof = proved(&transcript).expect("proved");
+        let transcript = handshake(&parties, versions, groups, true, bound)
+            .expect("a transcript should be recovered");
+        let proof = proved(&transcript).expect("it should be proved");
         assert_eq!(
             proof.server_random[..super::BINDING],
             bound,
@@ -139,7 +151,7 @@ fn every_version_binds_the_random_and_the_browsers_key_is_proven_to_hold_it() {
         assert_eq!(proof.server_leaf, parties.server_leaf);
 
         // One byte of the `ClientHello` changed proves nothing.
-        let mut tampered = transcript.clone();
+        let mut tampered = transcript;
         tampered[12] ^= 1;
         assert!(proved(&tampered).is_err());
     }
@@ -149,6 +161,10 @@ fn every_version_binds_the_random_and_the_browsers_key_is_proven_to_hold_it() {
 struct Panicking;
 
 impl crate::Sign for Panicking {
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "the panic inside a handshake is what the test makes"
+    )]
     fn sign(&self, _message: &[u8]) -> Result<Vec<u8>> {
         panic!("a keeper that panics in the middle of a handshake");
     }
@@ -163,7 +179,7 @@ fn a_panic_inside_a_recorded_handshake_leaves_the_thread_disarmed() {
         Arc::new(Panicking),
         parties.authority_pem.as_bytes(),
     )
-    .expect("a server whose keeper panics");
+    .expect("a server whose keeper panics should still begin");
     let bound = binding(&[b"a nonce"]);
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         handshake(&parties, TLS13, &[X25519], true, bound)
@@ -174,7 +190,7 @@ fn a_panic_inside_a_recorded_handshake_leaves_the_thread_disarmed() {
     super::bound::provider()
         .secure_random
         .fill(&mut random)
-        .expect("drawn");
+        .expect("the draw should succeed");
     assert_ne!(
         random[..super::BINDING],
         bound,
@@ -186,8 +202,8 @@ fn a_panic_inside_a_recorded_handshake_leaves_the_thread_disarmed() {
 fn a_browser_that_presents_no_certificate_proves_nothing() {
     use rustls::crypto::aws_lc_rs::kx_group::X25519;
     let parties = parties();
-    let refused =
-        handshake(&parties, TLS13, &[X25519], false, [7; super::BINDING]).expect_err("no proof");
+    let refused = handshake(&parties, TLS13, &[X25519], false, [7; super::BINDING])
+        .expect_err("no proof should be refused");
     assert!(
         refused.message.contains("no client certificate"),
         "{refused}"

@@ -23,6 +23,7 @@
 //! included.
 
 use std::cell::Cell;
+use std::mem::DropGuard;
 use std::sync::{Arc, LazyLock};
 
 use rustls::crypto::{CryptoProvider, GetRandomFailed, SecureRandom};
@@ -44,8 +45,9 @@ impl SecureRandom for Bound {
         crate::provider().secure_random.fill(buf)?;
         if buf.len() == 32
             && let Some(binding) = ARMED.get()
+            && let Some(first) = buf.first_chunk_mut::<BINDING>()
         {
-            buf[..BINDING].copy_from_slice(&binding);
+            *first = binding;
         }
         Ok(())
     }
@@ -77,7 +79,9 @@ pub fn binding(nonces: &[&[u8]]) -> [u8; BINDING] {
         digest.update(nonce);
     }
     let mut bound = [0u8; BINDING];
-    bound.copy_from_slice(&digest.finish()[..BINDING]);
+    for (to, from) in bound.iter_mut().zip(digest.finish()) {
+        *to = from;
+    }
     bound
 }
 
@@ -85,21 +89,15 @@ pub fn binding(nonces: &[&[u8]]) -> [u8; BINDING] {
 /// make, and disarmed when this is dropped — the handshake done, failed or
 /// unwinding from a panic — so a binding never reaches a draw meant for
 /// something else.
+pub(crate) type Armed = DropGuard<(), fn(())>;
+
+/// Arm this thread's randoms with `binding`, until what this returns is
+/// dropped.
 #[must_use = "the thread is disarmed when this is dropped"]
-pub(crate) struct Armed(());
-
-impl Armed {
-    /// Arm this thread's randoms with `binding`.
-    pub(crate) fn arm(binding: [u8; BINDING]) -> Self {
-        ARMED.set(Some(binding));
-        Self(())
-    }
-}
-
-impl Drop for Armed {
-    fn drop(&mut self) {
-        ARMED.set(None);
-    }
+pub(crate) fn arm(binding: [u8; BINDING]) -> Armed {
+    ARMED.set(Some(binding));
+    let disarm: fn(()) = |()| ARMED.set(None);
+    DropGuard::new((), disarm)
 }
 
 /// Whether this thread is armed.
@@ -116,22 +114,22 @@ mod tests {
     fn an_armed_thread_binds_its_randoms_until_disarmed_and_nothing_else() {
         let bound = binding(&[b"first", b"second"]);
         assert_ne!(bound, binding(&[b"second", b"first"]), "the order is bound");
-        let armed = Armed::arm(bound);
+        let armed = arm(bound);
         let mut short = [0u8; 16];
-        BOUND.fill(&mut short).expect("drawn");
+        BOUND.fill(&mut short).expect("the draw should succeed");
         assert_ne!(
             short[..],
             bound[..16],
             "a draw of another size is the system's"
         );
         let (mut random, mut again) = ([0u8; 32], [0u8; 32]);
-        BOUND.fill(&mut random).expect("drawn");
-        BOUND.fill(&mut again).expect("drawn");
+        BOUND.fill(&mut random).expect("the draw should succeed");
+        BOUND.fill(&mut again).expect("the draw should succeed");
         assert_eq!(random[..BINDING], bound);
         assert_eq!(again[..BINDING], bound);
         assert_ne!(random[BINDING..], again[BINDING..], "the rest is random");
         drop(armed);
-        BOUND.fill(&mut again).expect("drawn");
+        BOUND.fill(&mut again).expect("the draw should succeed");
         assert_ne!(again[..BINDING], bound, "disarmed");
     }
 
@@ -139,12 +137,12 @@ mod tests {
     fn a_panic_while_armed_leaves_the_thread_disarmed() {
         let bound = binding(&[b"a nonce"]);
         let unwound = std::panic::catch_unwind(|| {
-            let _armed = Armed::arm(bound);
+            let _armed = arm(bound);
             panic!("a handshake that panics");
         });
         assert!(unwound.is_err());
         let mut random = [0u8; 32];
-        BOUND.fill(&mut random).expect("drawn");
+        BOUND.fill(&mut random).expect("the draw should succeed");
         assert_ne!(random[..BINDING], bound, "disarmed by the unwind");
     }
 }

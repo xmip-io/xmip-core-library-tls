@@ -33,6 +33,18 @@ pub struct Identity {
     suites: Option<Suites>,
 }
 
+/// Not the key it signs with.
+impl core::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Identity")
+            .field("chain", &self.presented.cert.len())
+            .field("anchors", &self.anchors.len())
+            .field("revoking", &self.revocation.is_some())
+            .field("suites", &self.suites)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Identity {
     /// The identity a chain, its key and the anchors make, each PEM.
     ///
@@ -126,12 +138,12 @@ impl Identity {
     ) -> Result<rustls::ServerConfig> {
         let verifier =
             revocation::verifier(&self.anchors, &provider, asking, self.revocation.as_ref())?;
-        Ok(configuration::server(
+        configuration::server(
             provider,
             self.suites.as_ref(),
             verifier,
             Arc::clone(&self.presented),
-        ))
+        )
     }
 
     /// A server of this identity accepting `suites` alone, at the TLS
@@ -151,6 +163,10 @@ impl Identity {
     /// # Errors
     ///
     /// None today; a `Result` beside [`Identity::server`]'s.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a Result beside Identity::server's, which callers across the estate hold"
+    )]
     pub fn client(&self) -> Result<rustls::ClientConfig> {
         Ok(configuration::client(
             Arc::clone(&self.anchors),
@@ -201,9 +217,12 @@ mod tests {
     }
 
     fn issued(authority: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, name: &str) -> Issued {
-        let key = rcgen::KeyPair::generate().expect("a key");
-        let params = rcgen::CertificateParams::new(vec![name.to_string()]).expect("params");
-        let leaf = params.signed_by(&key, authority).expect("issued");
+        let key = rcgen::KeyPair::generate().expect("a key should read");
+        let params = rcgen::CertificateParams::new(vec![name.to_string()])
+            .expect("the parameters should read");
+        let leaf = params
+            .signed_by(&key, authority)
+            .expect("it should be issued");
         Issued {
             authority: authority.pem(),
             certificate: leaf.pem(),
@@ -212,10 +231,11 @@ mod tests {
     }
 
     fn authority() -> rcgen::CertifiedIssuer<'static, rcgen::KeyPair> {
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new())
+            .expect("the parameters should read");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().expect("a key");
-        rcgen::CertifiedIssuer::self_signed(params, key).expect("signed")
+        let key = rcgen::KeyPair::generate().expect("a key should read");
+        rcgen::CertifiedIssuer::self_signed(params, key).expect("it should be signed")
     }
 
     fn identity(issued: &Issued) -> Identity {
@@ -224,29 +244,41 @@ mod tests {
             issued.key.as_bytes(),
             issued.authority.as_bytes(),
         )
-        .expect("identity")
+        .expect("an identity should be made")
     }
 
     /// A ping over a handshake between `near` and a server presenting
     /// `far`: whether it went through.
     fn ping(near: Arc<rustls::ClientConfig>, far: &Identity) -> bool {
-        let config = Arc::new(far.server().expect("server config"));
+        let config = Arc::new(
+            far.server()
+                .expect("the server's configuration should be made"),
+        );
         let (calling, tcp) = connected();
         let caller = std::thread::spawn(move || {
-            let mut stream = client_with("localhost", calling, near).expect("client");
+            let mut stream =
+                client_with("localhost", calling, near).expect("a client should begin");
             stream.write_all(b"ping").is_ok() && stream.flush().is_ok() && {
                 let mut back = [0u8; 4];
                 stream.read_exact(&mut back).is_ok()
             }
         });
-        let mut guarded = server(tcp, config).expect("server");
+        let mut guarded = server(tcp, config).expect("a server should begin");
         let mut received = [0u8; 4];
         if guarded.read_exact(&mut received).is_ok() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the caller judges whether the answer arrived"
+            )]
             let _ = guarded.write_all(b"pong");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the caller judges whether the answer arrived"
+            )]
             let _ = guarded.flush();
         }
         drop(guarded);
-        caller.join().expect("caller")
+        caller.join().expect("the caller should not panic")
     }
 
     #[test]
@@ -255,7 +287,7 @@ mod tests {
         let near = issued(&ours, "localhost");
         let far = issued(&ours, "localhost");
         assert!(ping(
-            Arc::new(identity(&near).client().expect("client")),
+            Arc::new(identity(&near).client().expect("a client should begin")),
             &identity(&far)
         ));
 
@@ -266,21 +298,23 @@ mod tests {
             stranger.key.as_bytes(),
             ours.pem().as_bytes(),
         )
-        .expect("identity");
+        .expect("an identity should be made");
         assert!(!ping(
-            Arc::new(foreign.client().expect("client")),
+            Arc::new(foreign.client().expect("a client should begin")),
             &identity(&far)
         ));
 
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(ours.der().clone()).expect("anchor");
+        roots
+            .add(ours.der().clone())
+            .expect("the anchor should be added");
         assert!(!ping(Arc::new(configure(roots)), &identity(&far)));
     }
 
     /// A keeper: signs with a key this library is never handed, or refuses.
     struct Keeper(Option<Arc<dyn rustls::sign::SigningKey>>);
 
-    impl crate::Sign for Keeper {
+    impl Sign for Keeper {
         fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
             let key = self
                 .0
@@ -288,7 +322,7 @@ mod tests {
                 .ok_or_else(|| TlsError::new("the user said no"))?;
             let signer = key
                 .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
-                .expect("P-256");
+                .expect("a P-256 key should be made");
             signer
                 .sign(message)
                 .map_err(|failure| TlsError::new(failure.to_string()))
@@ -301,7 +335,7 @@ mod tests {
             Arc::new(keeper),
             issued.authority.as_bytes(),
         )
-        .expect("identity")
+        .expect("an identity should be made")
     }
 
     #[test]
@@ -309,31 +343,43 @@ mod tests {
         let ours = authority();
         let near = issued(&ours, "localhost");
         let far = issued(&ours, "localhost");
-        let der = pem::private_key(near.key.as_bytes()).expect("a key");
-        let key = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&der).expect("ECDSA");
+        let der = pem::private_key(near.key.as_bytes()).expect("a key should read");
+        let key = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&der)
+            .expect("an ECDSA key should be made");
 
         let client = kept(&near, Keeper(Some(Arc::clone(&key)))).client();
-        assert!(ping(Arc::new(client.expect("client")), &identity(&far)));
-        let refusing = kept(&near, Keeper(None)).client().expect("client");
+        assert!(ping(
+            Arc::new(client.expect("a client should begin")),
+            &identity(&far)
+        ));
+        let refusing = kept(&near, Keeper(None))
+            .client()
+            .expect("a client should begin");
         assert!(!ping(Arc::new(refusing), &identity(&far)));
 
         // The other way about: a server whose key is kept answers too.
         let server = kept(&far, Keeper(Some(key)));
         assert!(!ping(
-            Arc::new(identity(&near).client().expect("client")),
+            Arc::new(identity(&near).client().expect("a client should begin")),
             &server
         ));
         let held = issued(&ours, "localhost");
-        let der = pem::private_key(held.key.as_bytes()).expect("a key");
-        let own = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&der).expect("ECDSA");
+        let der = pem::private_key(held.key.as_bytes()).expect("a key should read");
+        let own = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&der)
+            .expect("an ECDSA key should be made");
         let server = kept(&held, Keeper(Some(own)));
         assert!(ping(
-            Arc::new(identity(&near).client().expect("client")),
+            Arc::new(identity(&near).client().expect("a client should begin")),
             &server
         ));
 
         let refused = Identity::from_signer(b"", Arc::new(Keeper(None)), b"").err();
-        assert!(refused.expect("refused").message.contains("no certificate"));
+        assert!(
+            refused
+                .expect("it should be refused")
+                .message
+                .contains("no certificate")
+        );
     }
 
     #[test]
@@ -343,16 +389,14 @@ mod tests {
         let refused = Identity::from_pem(b"", leaf.key.as_bytes(), leaf.authority.as_bytes());
         assert!(
             refused
-                .err()
-                .expect("refused")
+                .expect_err("an identity missing a part should be refused")
                 .message
                 .contains("no certificate")
         );
         let refused = Identity::from_pem(leaf.certificate.as_bytes(), b"", b"");
         assert!(
             refused
-                .err()
-                .expect("refused")
+                .expect_err("an identity missing a part should be refused")
                 .message
                 .contains("no private key")
         );
@@ -362,7 +406,7 @@ mod tests {
     fn a_client_trusts_only_the_anchors_it_is_given_and_none_is_refused() {
         let ours = authority();
         assert!(trusting(ours.pem().as_bytes()).is_ok());
-        let refused = trusting(b"").expect_err("refused");
+        let refused = trusting(b"").expect_err("it should be refused");
         assert!(refused.message.contains("no certificate"), "{refused}");
     }
 }

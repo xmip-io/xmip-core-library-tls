@@ -21,9 +21,9 @@ use crate::{Result, TlsError};
 /// The two handshake traffic secrets of one TLS 1.3 handshake, zeroed when
 /// dropped; never written, logged or kept past the recovery.
 #[derive(Default)]
-pub struct Secrets {
-    pub client: Zeroizing<Vec<u8>>,
-    pub server: Zeroizing<Vec<u8>>,
+pub(crate) struct Secrets {
+    pub(crate) client: Zeroizing<Vec<u8>>,
+    pub(crate) server: Zeroizing<Vec<u8>>,
 }
 
 /// The transcript of the handshake whose bytes `from_client` and
@@ -33,7 +33,11 @@ pub struct Secrets {
 ///
 /// A handshake that carries no client Certificate and `CertificateVerify` —
 /// none presented, or a session resumed — or one that does not read.
-pub fn recovered(from_client: &[u8], from_server: &[u8], secrets: &Secrets) -> Result<Vec<u8>> {
+pub(crate) fn recovered(
+    from_client: &[u8],
+    from_server: &[u8],
+    secrets: &Secrets,
+) -> Result<Vec<u8>> {
     let client = records(from_client);
     let server = records(from_server);
     let server_before = message::split(&server.before_change).0;
@@ -70,13 +74,14 @@ pub fn recovered(from_client: &[u8], from_server: &[u8], secrets: &Secrets) -> R
             .split_first()
             .ok_or_else(|| TlsError::new("the client said no ClientHello"))?;
         transcript.extend_from_slice(first.whole);
-        let done = server_before
+        let flight = server_before
             .iter()
             .position(|one| one.kind == SERVER_HELLO_DONE)
+            .and_then(|done| server_before.get(..=done))
             .ok_or_else(|| TlsError::new("the server said no ServerHelloDone"))?;
-        server_before[..=done]
-            .iter()
-            .for_each(|one| transcript.extend_from_slice(one.whole));
+        for one in flight {
+            transcript.extend_from_slice(one.whole);
+        }
         proving(&mut transcript, rest)?;
     }
     Ok(transcript)
@@ -111,7 +116,7 @@ fn proving(transcript: &mut Vec<u8>, client: &[message::Message<'_>]) -> Result<
 struct Records<'a> {
     before_change: Vec<u8>,
     clear: Vec<u8>,
-    sealed: Vec<(&'a [u8], &'a [u8])>,
+    sealed: Vec<([u8; 5], &'a [u8])>,
 }
 
 fn records(bytes: &[u8]) -> Records<'_> {
@@ -121,15 +126,15 @@ fn records(bytes: &[u8]) -> Records<'_> {
         sealed: Vec::new(),
     };
     let mut changed = false;
-    let mut at = 0;
-    while bytes.len() - at >= 5 {
-        let length = usize::from(bytes[at + 3]) << 8 | usize::from(bytes[at + 4]);
-        let end = at + 5 + length;
-        if end > bytes.len() {
+    let mut rest = bytes;
+    // A record: its type, its version, and its payload's length, two bytes.
+    while let Some((&header, after)) = rest.split_first_chunk::<5>() {
+        let [kind, _, _, high, low] = header;
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        let Some((payload, next)) = after.split_at_checked(length) else {
             break;
-        }
-        let (header, payload) = (&bytes[at..at + 5], &bytes[at + 5..end]);
-        match header[0] {
+        };
+        match kind {
             RECORD_HANDSHAKE => {
                 read.clear.extend_from_slice(payload);
                 if !changed {
@@ -140,7 +145,7 @@ fn records(bytes: &[u8]) -> Records<'_> {
             message::RECORD_CHANGE_CIPHER_SPEC => changed = true,
             _ => {}
         }
-        at = end;
+        rest = next;
     }
     read
 }
@@ -169,12 +174,16 @@ impl hkdf::KeyType for Length {
 /// `HKDF-Expand-Label`(`secret`, `label`, "", `length`) (RFC 8446 section 7.1).
 fn expanded(secret: &[u8], hash: hkdf::Algorithm, label: &str, length: usize) -> Result<Vec<u8>> {
     let full = format!("tls13 {label}");
-    let mut info = Vec::with_capacity(full.len() + 4);
+    let mut info = Vec::with_capacity(full.len().saturating_add(4));
     info.extend_from_slice(&u16::try_from(length).unwrap_or_default().to_be_bytes());
     info.push(u8::try_from(full.len()).unwrap_or_default());
     info.extend_from_slice(full.as_bytes());
     info.push(0);
     let mut out = vec![0u8; length];
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's Unspecified says nothing more than the refusal does"
+    )]
     Prk::new_less_safe(hash, secret)
         .expand(&[&info], Length(length))
         .and_then(|okm| okm.fill(&mut out))
@@ -186,7 +195,7 @@ fn expanded(secret: &[u8], hash: hkdf::Algorithm, label: &str, length: usize) ->
 /// `secret`, until a `Finished` is whole; a record that does not open — the
 /// first of the application's — ends them.
 fn opened(
-    sealed: &[(&[u8], &[u8])],
+    sealed: &[([u8; 5], &[u8])],
     secret: &[u8],
     aead: &'static Algorithm,
     hash: hkdf::Algorithm,
@@ -198,17 +207,27 @@ fn opened(
     }
     let key = Zeroizing::new(expanded(secret, hash, "key", aead.key_len())?);
     let iv = Zeroizing::new(expanded(secret, hash, "iv", 12)?);
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "aws-lc-rs's Unspecified says nothing more than the refusal does"
+    )]
     let key = UnboundKey::new(aead, &key)
         .map(LessSafeKey::new)
         .map_err(|_| TlsError::new("the handshake key is not one"))?;
     let mut plain = Vec::new();
-    for (sequence, (header, payload)) in sealed.iter().enumerate() {
+    // One buffer each record is opened in, kept across them.
+    let mut buffer = Vec::new();
+    for (sequence, (header, payload)) in (0u64..).zip(sealed) {
+        // The IV, its last eight bytes XORed with the record's sequence.
         let mut nonce = [0u8; 12];
-        nonce.copy_from_slice(&iv);
-        for (byte, counter) in nonce[4..].iter_mut().zip((sequence as u64).to_be_bytes()) {
+        for (byte, from) in nonce.iter_mut().zip(iv.iter()) {
+            *byte = *from;
+        }
+        for (byte, counter) in nonce.iter_mut().rev().zip(sequence.to_le_bytes()) {
             *byte ^= counter;
         }
-        let mut buffer = payload.to_vec();
+        buffer.clear();
+        buffer.extend_from_slice(payload);
         let Ok(inner) = key.open_in_place(
             Nonce::assume_unique_for_key(nonce),
             Aad::from(*header),
@@ -220,8 +239,9 @@ fn opened(
         let Some(last) = inner.iter().rposition(|byte| *byte != 0) else {
             continue;
         };
-        if inner[last] == RECORD_HANDSHAKE {
-            plain.extend_from_slice(&inner[..last]);
+        if let Some((&RECORD_HANDSHAKE, content)) = inner.get(..=last).and_then(<[u8]>::split_last)
+        {
+            plain.extend_from_slice(content);
         }
         if message::split(&plain)
             .0

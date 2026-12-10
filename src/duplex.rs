@@ -52,10 +52,30 @@ pub type ServedReading = Reading<rustls::ServerConnection>;
 pub type ServedWriting = Writing<rustls::ServerConnection>;
 
 /// A connection split in two, and the protocol it agreed by ALPN, if any.
+#[derive(Debug)]
 pub struct Split<C> {
     pub agreed: Option<Vec<u8>>,
     pub reading: Reading<C>,
     pub writing: Writing<C>,
+}
+
+/// Not the session, which holds its keys, nor the bytes pending.
+impl<C> core::fmt::Debug for Reading<C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Reading")
+            .field("socket", &self.shared.socket)
+            .field("pending", &self.pending.len().saturating_sub(self.taken))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Not the session, which holds its keys.
+impl<C> core::fmt::Debug for Writing<C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Writing")
+            .field("socket", &self.shared.socket)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Finish `stream`'s handshake and split it.
@@ -112,18 +132,23 @@ where
             {
                 let mut session = self.shared.lock();
                 let mut refused = None;
-                if self.taken < self.pending.len() {
-                    let mut rest = &self.pending[self.taken..];
+                if let Some(mut rest) = self
+                    .pending
+                    .get(self.taken..)
+                    .filter(|rest| !rest.is_empty())
+                {
                     let before = rest.len();
                     // Refused only while what was decrypted waits to be read.
                     refused = session.read_tls(&mut rest).err();
-                    self.taken += before - rest.len();
+                    self.taken = self.taken.saturating_add(before.saturating_sub(rest.len()));
                     session
                         .process_new_packets()
                         .map_err(|failure| std::io::Error::new(ErrorKind::InvalidData, failure))?;
                     flush(&mut *session, &self.shared.socket)?;
                 }
-                match session.reader().read(buffer) {
+                let read = session.reader().read(buffer);
+                drop(session);
+                match read {
                     Err(failed) if failed.kind() == ErrorKind::WouldBlock => {}
                     read => return read,
                 }
@@ -158,6 +183,7 @@ where
         let mut session = self.shared.lock();
         let written = session.writer().write(bytes)?;
         flush(&mut *session, &self.shared.socket)?;
+        drop(session);
         Ok(written)
     }
 
@@ -175,12 +201,24 @@ where
 {
     /// Say the connection is closing, and close the socket both ways: the
     /// peer reads its end, and this side's [`Reading`] wakes to it.
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "closing is the writer's own act; callers outside this share hold it mutably"
+    )]
     pub fn close(&mut self) {
         {
             let mut session = self.shared.lock();
             session.send_close_notify();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "closing is best effort: a peer already gone has nothing to be told"
+            )]
             let _ = flush(&mut *session, &self.shared.socket);
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "closing is best effort: a peer already gone has nothing to be told"
+        )]
         let _ = self.shared.socket.shutdown(std::net::Shutdown::Both);
     }
 }
@@ -219,20 +257,31 @@ mod tests {
         // The near side waits to read on its own thread, holding nothing.
         let waiting = std::thread::spawn(move || {
             let mut heard = [0u8; 5];
-            near_reading.read_exact(&mut heard).expect("heard");
+            near_reading
+                .read_exact(&mut heard)
+                .expect("it should be heard");
             heard
         });
         std::thread::sleep(Duration::from_millis(20));
         // Meanwhile it writes, and is not held up by its own waiting read:
         // how soon is the timing program's (tests/measured).
-        near_writing.write_all(b"wants").expect("written");
-        near_writing.flush().expect("flushed");
+        near_writing
+            .write_all(b"wants")
+            .expect("it should be written");
+        near_writing.flush().expect("the flush should succeed");
 
         let mut asked = [0u8; 5];
-        far_reading.read_exact(&mut asked).expect("asked");
+        far_reading
+            .read_exact(&mut asked)
+            .expect("it should be asked");
         assert_eq!(&asked, b"wants");
-        far_writing.write_all(b"event").expect("answered");
-        assert_eq!(&waiting.join().expect("near reader"), b"event");
+        far_writing
+            .write_all(b"event")
+            .expect("it should be answered");
+        assert_eq!(
+            &waiting.join().expect("the near reader should be there"),
+            b"event"
+        );
     }
 
     #[test]
@@ -241,22 +290,29 @@ mod tests {
         near_reading
             .socket()
             .set_read_timeout(Some(Duration::from_millis(10)))
-            .expect("timeout");
+            .expect("the timeout should be set");
         let mut one = [0u8; 3];
-        let waited = near_reading.read(&mut one).expect_err("nothing came");
+        let waited = near_reading
+            .read(&mut one)
+            .expect_err("nothing coming should fail");
         assert_matches!(waited.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
 
-        far_writing.write_all(b"one").expect("written");
+        far_writing.write_all(b"one").expect("it should be written");
         near_reading
             .read_exact(&mut one)
-            .expect("kept for the next read");
+            .expect("it should be kept for the next read");
         assert_eq!(&one, b"one");
 
         far_writing.close();
         near_reading
             .socket()
             .set_read_timeout(None)
-            .expect("no timeout");
-        assert_eq!(near_reading.read(&mut one).expect("a clean close"), 0);
+            .expect("no timeout should be set");
+        assert_eq!(
+            near_reading
+                .read(&mut one)
+                .expect("the close should be clean"),
+            0
+        );
     }
 }

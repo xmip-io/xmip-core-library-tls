@@ -21,12 +21,12 @@ pub type GuardedServer = rustls::StreamOwned<rustls::ServerConnection, TcpStream
 pub fn server_config(certificate_pem: &[u8], key_pem: &[u8]) -> Result<rustls::ServerConfig> {
     let provider = provider();
     let presented = pem::certified(certificate_pem, key_pem, &provider)?;
-    Ok(configuration::server(
+    configuration::server(
         provider,
         None,
         Arc::new(rustls::server::NoClientAuth),
         Arc::new(presented),
-    ))
+    )
 }
 
 /// Answer a TLS connection on an already-accepted socket.
@@ -54,7 +54,7 @@ mod tests {
 
     fn self_signed() -> rcgen::CertifiedKey<rcgen::KeyPair> {
         rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generating a cert")
+            .expect("a certificate should be generated")
     }
 
     /// Hand `ping` over a loopback handshake between this node's server and a
@@ -68,7 +68,7 @@ mod tests {
                 signed.cert.pem().as_bytes(),
                 signed.signing_key.serialize_pem().as_bytes(),
             )
-            .expect("server config"),
+            .expect("the server's configuration should be made"),
         );
 
         let (calling, tcp) = connected();
@@ -76,7 +76,9 @@ mod tests {
 
         let caller = std::thread::spawn(move || {
             let mut roots = rustls::RootCertStore::empty();
-            roots.add(trusted).expect("trusting the test cert");
+            roots
+                .add(trusted)
+                .expect("the test certificate should be trusted");
             let client = match groups {
                 // This node's own client, hybrid first.
                 None => configure(roots),
@@ -88,37 +90,47 @@ mod tests {
                     };
                     rustls::ClientConfig::builder_with_provider(Arc::new(provider))
                         .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-                        .expect("versions")
+                        .expect("the versions should be set")
                         .with_root_certificates(roots)
                         .with_no_client_auth()
                 }
             };
-            let mut stream = client_with("localhost", calling, Arc::new(client)).expect("client");
-            stream.write_all(b"ping").expect("write");
-            stream.flush().expect("flush");
+            let mut stream =
+                client_with("localhost", calling, Arc::new(client)).expect("a client should begin");
+            stream.write_all(b"ping").expect("the write should succeed");
+            stream.flush().expect("the flush should succeed");
             let mut back = [0u8; 4];
-            stream.read_exact(&mut back).expect("read");
+            stream
+                .read_exact(&mut back)
+                .expect("the read should succeed");
             assert_eq!(&back, b"pong");
             stream
                 .conn
                 .negotiated_key_exchange_group()
-                .expect("a group was agreed")
+                .expect("a group should have been agreed")
                 .name()
         });
 
-        let mut guarded = server(tcp, config).expect("server session");
+        let mut guarded = server(tcp, config).expect("a server session should begin");
         let mut received = [0u8; 4];
-        guarded.read_exact(&mut received).expect("read ping");
+        guarded
+            .read_exact(&mut received)
+            .expect("the ping should be read");
         assert_eq!(&received, b"ping");
-        guarded.write_all(b"pong").expect("write pong");
-        guarded.flush().expect("flush");
+        guarded
+            .write_all(b"pong")
+            .expect("the pong should be written");
+        guarded.flush().expect("the flush should succeed");
         let agreed = guarded
             .conn
             .negotiated_key_exchange_group()
-            .expect("a group was agreed")
+            .expect("a group should have been agreed")
             .name();
 
-        (caller.join().expect("client thread"), agreed)
+        (
+            caller.join().expect("the client thread should not panic"),
+            agreed,
+        )
     }
 
     #[test]
@@ -145,13 +157,15 @@ mod tests {
             signed.cert.pem().as_bytes(),
             signed.signing_key.serialize_pem().as_bytes(),
         )
-        .expect("server config");
+        .expect("the server's configuration should be made");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         // A client of rustls's defaults: a session cache to resume from.
         let resuming = rustls::ClientConfig::builder_with_provider(provider())
             .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-            .expect("versions")
+            .expect("the versions should be set")
             .with_root_certificates(roots)
             .with_no_client_auth();
 
@@ -167,14 +181,16 @@ mod tests {
             signed.cert.pem().as_bytes(),
             signed.signing_key.serialize_pem().as_bytes(),
         )
-        .expect("server config");
+        .expect("the server's configuration should be made");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         // A TLS 1.2 client of rustls's defaults: it resumes by session ID
         // where the server stored one.
         let resuming = rustls::ClientConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS12])
-            .expect("versions")
+            .expect("the versions should be set")
             .with_root_certificates(roots)
             .with_no_client_auth();
 
@@ -187,7 +203,8 @@ mod tests {
     fn a_certificate_that_is_not_one_is_refused_by_reason() {
         let signed = self_signed();
         let key = signed.signing_key.serialize_pem();
-        let failure = server_config(b"not a cert", key.as_bytes()).expect_err("refused");
+        let failure =
+            server_config(b"not a cert", key.as_bytes()).expect_err("it should be refused");
 
         assert!(failure.message.contains("no certificate"), "{failure}");
     }

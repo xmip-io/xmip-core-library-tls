@@ -40,6 +40,17 @@ pub struct Bounded<'a> {
     watch: Watch<'a>,
 }
 
+impl core::fmt::Debug for Bounded<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (every, _) = self.watch;
+        f.debug_struct("Bounded")
+            .field("tcp", &self.tcp)
+            .field("until", &self.until)
+            .field("watching_every", &every)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> Bounded<'a> {
     /// `tcp`, bounded until `until`, looking each `watch` whether its
     /// listener stops.
@@ -94,12 +105,19 @@ impl Write for Bounded<'_> {
     }
 }
 
+/// The longest a deadline is set from now, a century (36 525 days of 24
+/// hours): longer than any connection is given, and an instant every clock
+/// names.
+const LONGEST: Duration = Duration::from_hours(876_600);
+
 /// When a connection given `within` in all from now is to be done by: the
 /// one reading a connection's deadline is set by, as its handshake begins
-/// or, where what follows shares the deadline, as it is taken.
+/// or, where what follows shares the deadline, as it is taken. A `within`
+/// past [`LONGEST`] is waited as it.
 #[must_use]
 pub fn deadline(within: Duration) -> Instant {
-    Instant::now() + within
+    let now = Instant::now();
+    now.checked_add(within.min(LONGEST)).unwrap_or(now)
 }
 
 /// `guarded`'s handshake driven to its end within `within` in all, looking
@@ -147,6 +165,15 @@ pub fn handshaken_by(
 pub struct Exchange<'a> {
     conn: &'a mut rustls::ServerConnection,
     socket: Bounded<'a>,
+}
+
+/// Not the session, which holds its keys.
+impl core::fmt::Debug for Exchange<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Exchange")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Exchange<'a> {
@@ -205,14 +232,16 @@ mod tests {
     /// trusting it.
     fn configs() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
+            .expect("a certificate should be there");
         let served = server_config(
             signed.cert.pem().as_bytes(),
             signed.signing_key.serialize_pem().as_bytes(),
         )
-        .expect("server config");
+        .expect("the server's configuration should be made");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         (Arc::new(served), Arc::new(configure(roots)))
     }
 
@@ -221,18 +250,22 @@ mod tests {
         let (served, client) = configs();
         let (near, far) = connected();
         let calling = std::thread::spawn(move || {
-            let mut stream = client_with("localhost", near, client).expect("tls");
-            stream.write_all(b"ok").expect("written");
-            stream.flush().expect("flushed");
+            let mut stream =
+                client_with("localhost", near, client).expect("a TLS client should begin");
+            stream.write_all(b"ok").expect("it should be written");
+            stream.flush().expect("the flush should succeed");
         });
-        let mut guarded = server(far, served).expect("a session");
+        let mut guarded = server(far, served).expect("a session should begin");
         let never = || false;
-        handshaken(&mut guarded, Duration::from_secs(5), (LOOK, &never)).expect("handshaken");
+        handshaken(&mut guarded, Duration::from_secs(5), (LOOK, &never))
+            .expect("the handshake should complete");
         assert!(!guarded.conn.is_handshaking());
         let mut word = [0u8; 2];
-        guarded.read_exact(&mut word).expect("read");
+        guarded
+            .read_exact(&mut word)
+            .expect("the read should succeed");
         assert_eq!(&word, b"ok");
-        calling.join().expect("the client");
+        calling.join().expect("the client should not panic");
     }
 
     #[test]
@@ -252,13 +285,14 @@ mod tests {
             }
         });
         let began = Instant::now();
-        let mut guarded = server(far, served).expect("a session");
+        let mut guarded = server(far, served).expect("a session should begin");
         let never = || false;
-        let cut = handshaken(&mut guarded, within, (LOOK, &never)).expect_err("cut");
+        let cut = handshaken(&mut guarded, within, (LOOK, &never))
+            .expect_err("what is cut should be refused");
         assert!(began.elapsed() >= within, "{:?}", began.elapsed());
         assert_matches!(&cut, Unanswered::Failed(said) if said.message.contains("longer than"));
         drop(guarded);
-        dribbling.join().expect("the dribbler");
+        dribbling.join().expect("the dribbler should not panic");
     }
 
     #[test]
@@ -268,12 +302,15 @@ mod tests {
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stopping);
         let waiting = std::thread::spawn(move || {
-            let mut guarded = server(far, served).expect("a session");
+            let mut guarded = server(far, served).expect("a session should begin");
             let asked = || stopped.load(Ordering::SeqCst);
             handshaken(&mut guarded, Duration::from_secs(30), (LOOK, &asked))
         });
         stopping.store(true, Ordering::SeqCst);
-        let ended = waiting.join().expect("the handshake").expect_err("ended");
+        let ended = waiting
+            .join()
+            .expect("the handshake should complete")
+            .expect_err("an ended channel should be refused");
         assert_matches!(&ended, Unanswered::Failed(said) if said.message.contains("stopped"));
         drop(near);
     }
@@ -283,26 +320,38 @@ mod tests {
         let (served, client) = configs();
         let (near, far) = connected();
         let calling = std::thread::spawn(move || {
-            let mut stream = client_with("localhost", near, client).expect("tls");
-            stream.write_all(b"ping").expect("written");
-            stream.flush().expect("flushed");
+            let mut stream =
+                client_with("localhost", near, client).expect("a TLS client should begin");
+            stream.write_all(b"ping").expect("it should be written");
+            stream.flush().expect("the flush should succeed");
             let mut answer = Vec::new();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the server closes as it answers; what was read is the answer"
+            )]
             let _ = stream.read_to_end(&mut answer);
             answer
         });
         let within = Duration::from_secs(5);
         let until = Instant::now() + within;
-        let mut guarded = server(far, served).expect("a session");
+        let mut guarded = server(far, served).expect("a session should begin");
         let never = || false;
-        handshaken(&mut guarded, within, (LOOK, &never)).expect("handshaken");
+        handshaken(&mut guarded, within, (LOOK, &never)).expect("the handshake should complete");
         let mut exchange = Exchange::until(&mut guarded, until, (LOOK, &never));
         let mut asked = [0u8; 4];
-        exchange.read_exact(&mut asked).expect("read");
+        exchange
+            .read_exact(&mut asked)
+            .expect("the read should succeed");
         assert_eq!(&asked, b"ping");
-        exchange.write_all(b"pong").expect("answered");
-        exchange.close().expect("closed");
+        exchange.write_all(b"pong").expect("it should be answered");
+        exchange
+            .close()
+            .expect("a closed connection should read as none");
         drop(guarded);
-        assert_eq!(calling.join().expect("the client"), b"pong");
+        assert_eq!(
+            calling.join().expect("the client should not panic"),
+            b"pong"
+        );
     }
 
     #[test]
@@ -311,7 +360,8 @@ mod tests {
         let (near, far) = connected();
         let within = Duration::from_millis(400);
         let dribbling = std::thread::spawn(move || {
-            let mut stream = client_with("localhost", near, client).expect("tls");
+            let mut stream =
+                client_with("localhost", near, client).expect("a TLS client should begin");
             // A byte each 20 ms: each read gets one long before its own
             // wait could end, so only the deadline in all cuts it.
             for _ in 0..500 {
@@ -327,9 +377,9 @@ mod tests {
         });
         let began = Instant::now();
         let until = began + within;
-        let mut guarded = server(far, served).expect("a session");
+        let mut guarded = server(far, served).expect("a session should begin");
         let never = || false;
-        handshaken(&mut guarded, within, (LOOK, &never)).expect("handshaken");
+        handshaken(&mut guarded, within, (LOOK, &never)).expect("the handshake should complete");
         let mut exchange = Exchange::until(&mut guarded, until, (LOOK, &never));
         let mut heard = 0;
         let cut = loop {
@@ -344,6 +394,6 @@ mod tests {
         assert!(began.elapsed() >= within, "{:?}", began.elapsed());
         assert!(heard > 0, "what came before the deadline was read");
         drop(guarded);
-        dribbling.join().expect("the dribbler");
+        dribbling.join().expect("the dribbler should not panic");
     }
 }

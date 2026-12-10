@@ -24,8 +24,9 @@ fn timed(client: &Arc<rustls::ClientConfig>, serve: &dyn Fn(TcpStream)) -> Durat
     let (mut near, tcp) = connected();
     let client = Arc::clone(client);
     let browser = std::thread::spawn(move || {
-        let name = "localhost".try_into().expect("a name");
-        let mut connection = rustls::ClientConnection::new(client, name).expect("a session");
+        let name = "localhost".try_into().expect("a name should read");
+        let mut connection =
+            rustls::ClientConnection::new(client, name).expect("a session should begin");
         while connection.is_handshaking() {
             if connection.complete_io(&mut near).is_err() {
                 break;
@@ -33,11 +34,11 @@ fn timed(client: &Arc<rustls::ClientConfig>, serve: &dyn Fn(TcpStream)) -> Durat
         }
     });
     tcp.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("bounded");
+        .expect("the timeout should be set");
     let began = Instant::now();
     serve(tcp);
     let took = began.elapsed();
-    browser.join().expect("the browser");
+    browser.join().expect("the browser should not panic");
     took
 }
 
@@ -45,9 +46,14 @@ fn timed(client: &Arc<rustls::ClientConfig>, serve: &dyn Fn(TcpStream)) -> Durat
 fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_check() {
     let issued = Issued::new();
     let identity = issued.identity(&issued.server);
-    let client = Arc::new(issued.identity(&issued.client).client().expect("a client"));
-    let plain = Arc::new(identity.server_asking().expect("a server"));
-    let bound = Arc::new(proving(&identity).expect("a proving server"));
+    let client = Arc::new(
+        issued
+            .identity(&issued.client)
+            .client()
+            .expect("a client should begin"),
+    );
+    let plain = Arc::new(identity.server_asking().expect("a server should begin"));
+    let bound = Arc::new(proving(&identity).expect("a proving server should begin"));
     let nonces = binding(&[&[1u8; 16][..], &[2u8; 16][..]]);
     let transcript = std::cell::RefCell::new(Vec::new());
 
@@ -55,11 +61,15 @@ fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_chec
     let mut proving_times = Vec::new();
     for _ in 0..ROUNDS {
         served.push(timed(&client, &|tcp| {
-            xmip_core_library_tls::peer::handshaken(tcp, Arc::clone(&plain)).expect("served");
+            xmip_core_library_tls::peer::handshaken(tcp, Arc::clone(&plain))
+                .expect("it should be served");
         }));
         proving_times.push(timed(&client, &|tcp| {
-            let (_, recorded) = handshaken(tcp, Arc::clone(&bound), nonces).expect("served");
-            *transcript.borrow_mut() = recorded.transcript().expect("a transcript");
+            let (_, recorded) =
+                handshaken(tcp, Arc::clone(&bound), nonces).expect("it should be served");
+            *transcript.borrow_mut() = recorded
+                .transcript()
+                .expect("a transcript should be recovered");
         }));
     }
     let plainly = spread("a handshake served plainly", served).fastest_of_five;
@@ -75,7 +85,7 @@ fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_chec
     let checks: Vec<Duration> = (0..ROUNDS)
         .map(|_| {
             let began = Instant::now();
-            let proof = proved(&transcript).expect("proved");
+            let proof = proved(&transcript).expect("it should be proved");
             assert_eq!(proof.server_random[..24], nonces);
             began.elapsed()
         })

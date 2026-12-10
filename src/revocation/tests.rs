@@ -5,7 +5,7 @@
 //! resume, and a list gone refusing rather than letting anyone through.
 
 use std::assert_matches;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,19 +25,24 @@ use crate::{Identity, client_with};
 type Authority = CertifiedIssuer<'static, KeyPair>;
 
 fn authority() -> Authority {
-    let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
+    let mut params =
+        CertificateParams::new(Vec::<String>::new()).expect("the parameters should read");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    CertifiedIssuer::self_signed(params, KeyPair::generate().expect("a key")).expect("signed")
+    CertifiedIssuer::self_signed(params, KeyPair::generate().expect("a key should read"))
+        .expect("it should be signed")
 }
 
 /// A leaf of `authority`, serial `serial`, for `purpose`: its PEM and key.
 fn leaf(authority: &Authority, serial: u64, purpose: ExtendedKeyUsagePurpose) -> (String, String) {
-    let key = KeyPair::generate().expect("a key");
-    let mut params = CertificateParams::new(vec!["localhost".to_string()]).expect("params");
+    let key = KeyPair::generate().expect("a key should read");
+    let mut params =
+        CertificateParams::new(vec!["localhost".to_string()]).expect("the parameters should read");
     params.serial_number = Some(SerialNumber::from(serial));
     params.extended_key_usages = vec![purpose];
-    let issued = params.signed_by(&key, authority).expect("issued");
+    let issued = params
+        .signed_by(&key, authority)
+        .expect("it should be issued");
     (issued.pem(), key.serialize_pem())
 }
 
@@ -63,9 +68,9 @@ fn list(authority: &Authority, serials: &[u64], from: i32, until: i32) -> String
     };
     params
         .signed_by(&**authority)
-        .expect("a list")
+        .expect("a list should read")
         .pem()
-        .expect("PEM")
+        .expect("the PEM should read")
 }
 
 /// A server of `authority` refusing by `revocation`.
@@ -79,9 +84,9 @@ fn server(
         key.as_bytes(),
         authority.pem().as_bytes(),
     )
-    .expect("identity")
+    .expect("an identity should be made")
     .revoking(revocation.into());
-    Arc::new(identity.server().expect("a server"))
+    Arc::new(identity.server().expect("a server should begin"))
 }
 
 /// A client of `authority`, serial `serial`: its configuration, kept for
@@ -93,9 +98,9 @@ fn client(authority: &Authority, serial: u64) -> Arc<rustls::ClientConfig> {
         key.as_bytes(),
         authority.pem().as_bytes(),
     )
-    .expect("identity")
+    .expect("an identity should be made")
     .client()
-    .expect("a client");
+    .expect("a client should begin");
     Arc::new(client)
 }
 
@@ -111,6 +116,10 @@ fn answer(
 
 /// The handshake `client` makes with `server`: answered, saying how —
 /// full or resumed — or why not.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "a test's own setting up fails the test; the Result is the server's answer"
+)]
 fn answer_by(
     client: &Arc<rustls::ClientConfig>,
     server: &Arc<rustls::ServerConfig>,
@@ -118,23 +127,39 @@ fn answer_by(
     let client = Arc::clone(client);
     let (near, far) = connected();
     near.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("bounded");
+        .expect("the timeout should be set");
     far.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("bounded");
+        .expect("the timeout should be set");
     let calling = std::thread::spawn(move || {
-        let mut stream = client_with("localhost", near, client).expect("a client");
+        let mut stream = client_with("localhost", near, client).expect("a client should begin");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the far end judges what arrived; this end waits for its close"
+        )]
         let _ = stream.write_all(b"order");
         // Ended as TLS ends a stream and read to the server's close, as
         // `peer`'s tests do: Windows loses what a reset socket left unread.
         stream.conn.send_close_notify();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the far end judges what arrived; this end waits for its close"
+        )]
         let _ = stream.flush();
-        let _ = stream.read_to_end(&mut Vec::new());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the far end judges what arrived; this end waits for its close"
+        )]
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
     });
     let answered = handshaken(far, Arc::clone(server)).map(|mut guarded| {
-        let _ = guarded.read_to_end(&mut Vec::new());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the handshake's kind is what is asked, not what was read"
+        )]
+        let _ = std::io::copy(&mut guarded, &mut std::io::sink());
         guarded.conn.handshake_kind()
     });
-    calling.join().expect("the client");
+    calling.join().expect("the client should not panic");
     answered
 }
 
@@ -145,15 +170,17 @@ fn answer_by(
 #[test]
 fn a_client_admitted_once_is_checked_again_at_its_next_handshake_and_refused_once_revoked() {
     let ours = authority();
-    let held =
-        Arc::new(Revocation::from_lists(list(&ours, &[], 2000, 2100).as_bytes()).expect("lists"));
+    let held = Arc::new(
+        Revocation::from_lists(list(&ours, &[], 2000, 2100).as_bytes())
+            .expect("the lists should read"),
+    );
     let server = server(&ours, Arc::clone(&held));
     let kept = client(&ours, 11);
-    let first = answer_by(&kept, &server).expect("not revoked yet");
+    let first = answer_by(&kept, &server).expect("it should not be revoked yet");
     assert_eq!(first, Some(rustls::HandshakeKind::Full));
 
     held.replace(list(&ours, &[11], 2000, 2100).as_bytes())
-        .expect("revoked since");
+        .expect("the list revoking it since should read");
     let again = answer_by(&kept, &server);
     assert_matches!(
         again,
@@ -170,11 +197,12 @@ fn a_client_admitted_once_is_checked_again_at_its_next_handshake_and_refused_onc
 #[test]
 fn a_revoked_client_is_refused_and_its_neighbor_is_not() {
     let ours = authority();
-    let held = Revocation::from_lists(list(&ours, &[7], 2000, 2100).as_bytes()).expect("lists");
+    let held = Revocation::from_lists(list(&ours, &[7], 2000, 2100).as_bytes())
+        .expect("the lists should read");
     let server = server(&ours, held);
-    let refused = answer(&ours, 7, &server).expect_err("revoked");
+    let refused = answer(&ours, 7, &server).expect_err("a revoked certificate should be refused");
     assert_matches!(refused, Unanswered::Refused(_), "{refused:?}");
-    answer(&ours, 8, &server).expect("not revoked");
+    answer(&ours, 8, &server).expect("it should not be revoked");
 }
 
 #[test]
@@ -183,17 +211,18 @@ fn an_expired_list_refuses_every_client_unless_configuration_accepts_it() {
     let expired = list(&ours, &[], 2000, 2001);
     let server_refusing = server(
         &ours,
-        Revocation::from_lists(expired.as_bytes()).expect("lists"),
+        Revocation::from_lists(expired.as_bytes()).expect("the lists should read"),
     );
-    let refused = answer(&ours, 8, &server_refusing).expect_err("expired");
+    let refused =
+        answer(&ours, 8, &server_refusing).expect_err("an expired list should be refused");
     assert_matches!(refused, Unanswered::Refused(_), "{refused:?}");
     let refused = format!("{refused:?}");
     assert!(refused.contains("xpired"), "{refused}");
 
     let accepting = Revocation::from_lists(expired.as_bytes())
-        .expect("lists")
+        .expect("the lists should read")
         .accepting_expired();
-    answer(&ours, 8, &server(&ours, accepting)).expect("accepted, as configured");
+    answer(&ours, 8, &server(&ours, accepting)).expect("it should be accepted, as configured");
 }
 
 #[test]
@@ -201,25 +230,29 @@ fn a_list_written_anew_is_read_at_the_next_handshake_and_one_gone_refuses() {
     let folder = Folder::new("tls-revocation-anew");
     let crl = folder.join("authority.crl");
     let ours = authority();
-    std::fs::write(&crl, list(&ours, &[], 2000, 2100)).expect("written");
-    let server = server(&ours, Revocation::from_file(&crl).expect("lists"));
-    answer(&ours, 9, &server).expect("not revoked yet");
+    std::fs::write(&crl, list(&ours, &[], 2000, 2100)).expect("it should be written");
+    let server = server(
+        &ours,
+        Revocation::from_file(&crl).expect("the lists should read"),
+    );
+    answer(&ours, 9, &server).expect("it should not be revoked yet");
 
-    std::fs::write(&crl, list(&ours, &[9], 2000, 2100)).expect("written anew");
-    let refused = answer(&ours, 9, &server).expect_err("revoked since");
+    std::fs::write(&crl, list(&ours, &[9], 2000, 2100)).expect("it should be written anew");
+    let refused =
+        answer(&ours, 9, &server).expect_err("a certificate revoked since should be refused");
     assert_matches!(refused, Unanswered::Refused(_), "{refused:?}");
 
-    std::fs::remove_file(&crl).expect("removed");
-    answer(&ours, 10, &server).expect_err("no list, no one");
+    std::fs::remove_file(&crl).expect("it should be removed");
+    answer(&ours, 10, &server).expect_err("no list should admit no one");
 }
 
 #[test]
 fn bytes_that_hold_no_list_are_refused_by_reason() {
-    let refused = Revocation::from_lists(b"").expect_err("nothing");
+    let refused = Revocation::from_lists(b"").expect_err("nothing should be refused");
     assert!(refused.message.contains("no list"), "{refused}");
     let refused =
         Revocation::from_lists(b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
-            .expect_err("no list block");
+            .expect_err("no list block should be refused");
     assert!(refused.message.contains("no X509 CRL"), "{refused}");
     let folder = Folder::new("tls-revocation-gone");
     assert!(Revocation::from_file(folder.join("never-written.crl")).is_err());

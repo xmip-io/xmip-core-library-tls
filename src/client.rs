@@ -55,6 +55,11 @@ pub fn client_with(
     tcp: TcpStream,
     config: Arc<rustls::ClientConfig>,
 ) -> Result<Guarded> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "rustls's InvalidDnsNameError says only that the name is not one, which the \
+                  refusal says"
+    )]
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| TlsError::new(format!("a server name tls cannot use: {host}")))?;
     let connection = rustls::ClientConnection::new(config, name)
@@ -123,37 +128,40 @@ static NATIVE: Mutex<Native> = Mutex::new(Native {
 /// `protocols`: the one built before, or built now and kept. A store that
 /// could not be read is read again next time rather than remembered empty.
 fn native(protocols: &[&[u8]]) -> Result<Arc<rustls::ClientConfig>> {
-    let mut native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    let roots = native_anchors()?;
     let offered = |kept: &[Vec<u8>]| kept.iter().map(Vec::as_slice).eq(protocols.iter().copied());
+    let mut native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, config)) = native.configs.iter().find(|(kept, _)| offered(kept)) {
         return Ok(Arc::clone(config));
     }
-    let roots = kept_roots(&mut native)?;
     let config = Arc::new(crate::alpn::offering(configure(roots), protocols));
     let kept = protocols.iter().map(|protocol| protocol.to_vec()).collect();
     native.configs.push((kept, Arc::clone(&config)));
+    drop(native);
     Ok(config)
 }
 
 /// The operating system's trust store, read once for the process and kept:
 /// what a client narrowed to a protocol's own suites, or indicating a name
-/// of its own, is built over ([`crate::ClientSettings::offering`]).
+/// of its own, is built over ([`crate::ClientSettings::offering`]). It is
+/// read with no lock held, so no connection waits on another's read; where
+/// two first ones read it at once, the store kept first stands.
 ///
 /// # Errors
 ///
 /// Where the store is empty or unreadable.
 pub(crate) fn native_anchors() -> Result<Arc<rustls::RootCertStore>> {
-    kept_roots(&mut NATIVE.lock().unwrap_or_else(PoisonError::into_inner))
-}
-
-/// The store `native` kept, or read now and kept.
-fn kept_roots(native: &mut Native) -> Result<Arc<rustls::RootCertStore>> {
-    let roots = match &native.roots {
-        Some(roots) => Arc::clone(roots),
-        None => Arc::new(native_roots()?),
-    };
-    native.roots = Some(Arc::clone(&roots));
-    Ok(roots)
+    let kept = NATIVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .roots
+        .clone();
+    if let Some(roots) = kept {
+        return Ok(roots);
+    }
+    let read = Arc::new(native_roots()?);
+    let mut native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(Arc::clone(native.roots.get_or_insert(read)))
 }
 
 /// The operating system trust store, read.
@@ -168,6 +176,10 @@ fn native_roots() -> Result<rustls::RootCertStore> {
     for certificate in rustls_native_certs::load_native_certs().certs {
         // One unparsable certificate is not a reason to refuse every other
         // certificate in the store.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "one unparsable certificate is skipped, as said above"
+        )]
         let _ = roots.add(certificate);
     }
 
@@ -193,38 +205,45 @@ mod tests {
         let Ok(plain) = native(&[]) else {
             // A machine without a trust store has nothing to keep; the
             // refusal is the one the store's absence gives.
-            let refused = native(&[]).expect_err("no store");
+            let refused = native(&[]).expect_err("no store should be refused");
             assert!(refused.message.contains("trust store"), "{refused}");
             return;
         };
-        let offering = native(&[b"h2", b"http/1.1"]).expect("offering");
-        assert!(Arc::ptr_eq(&plain, &native(&[]).expect("again")));
+        let offering = native(&[b"h2", b"http/1.1"]).expect("the offer should be made");
+        assert!(Arc::ptr_eq(
+            &plain,
+            &native(&[]).expect("it should succeed again")
+        ));
         assert!(Arc::ptr_eq(
             &offering,
-            &native(&[b"h2", b"http/1.1"]).expect("again")
+            &native(&[b"h2", b"http/1.1"]).expect("it should succeed again")
         ));
         assert!(!Arc::ptr_eq(&plain, &offering));
-        let native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(native.configs.len() >= 2);
-        let roots: Vec<_> = native.roots.iter().collect();
-        assert_eq!(roots.len(), 1, "one store");
+        let (configs, roots) = {
+            let native = NATIVE.lock().unwrap_or_else(PoisonError::into_inner);
+            (native.configs.len(), native.roots.iter().count())
+        };
+        assert!(configs >= 2);
+        assert_eq!(roots, 1, "one store");
     }
 
     #[test]
     fn a_kept_configuration_resumes_nothing_from_a_server_that_offers_it() {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
-        let key =
-            crate::pem::private_key(signed.signing_key.serialize_pem().as_bytes()).expect("a key");
+            .expect("a certificate should be there");
+        let key = crate::pem::private_key(signed.signing_key.serialize_pem().as_bytes())
+            .expect("a key should read");
         // A server of rustls's defaults: a session cache, and tickets sent.
         let resuming = rustls::ServerConfig::builder_with_provider(crate::provider())
             .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-            .expect("versions")
+            .expect("the versions should be set")
             .with_no_client_auth()
             .with_single_cert(vec![signed.cert.der().clone()], key)
-            .expect("server config");
+            .expect("the server's configuration should be made");
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let kept = Arc::new(configure(roots));
 
         let full = Some(rustls::HandshakeKind::Full);
@@ -234,29 +253,35 @@ mod tests {
     #[test]
     fn a_given_trust_store_is_trusted_and_without_one_the_systems_is() {
         let signed = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("a certificate");
+            .expect("a certificate should be there");
         let served = Arc::new(
             server_config(
                 signed.cert.pem().as_bytes(),
                 signed.signing_key.serialize_pem().as_bytes(),
             )
-            .expect("server config"),
+            .expect("the server's configuration should be made"),
         );
         let (near, far): (Vec<_>, Vec<_>) = (0..2).map(|_| connected()).unzip();
         let far = std::thread::spawn(move || {
             for tcp in far {
-                let mut guarded = server(tcp, Arc::clone(&served)).expect("server");
+                let mut guarded = server(tcp, Arc::clone(&served)).expect("a server should begin");
                 if guarded
                     .write_all(b"x")
                     .and_then(|()| guarded.flush())
                     .is_ok()
                 {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the read only waits for the client's close or reset"
+                    )]
                     let _ = guarded.read(&mut [0u8; 1]);
                 }
             }
         });
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(signed.cert.der().clone()).expect("trusted");
+        roots
+            .add(signed.cert.der().clone())
+            .expect("it should be trusted");
         let given = Arc::new(configure(roots));
         let mut near = near.into_iter();
         let mut byte = [0u8; 1];
@@ -264,21 +289,21 @@ mod tests {
         // Checked for the name the settings give, not the address reached.
         let mut trusted = crate::ClientSettings::trusting(given)
             .named("localhost")
-            .client("127.0.0.1", near.next().expect("one"))
-            .expect("tls");
+            .client("127.0.0.1", near.next().expect("one should be there"))
+            .expect("a TLS client should begin");
         trusted
             .read_exact(&mut byte)
-            .expect("the given store trusts the server");
-        trusted.write_all(b"y").expect("written");
-        trusted.flush().expect("flushed");
+            .expect("the given store should trust the server");
+        trusted.write_all(b"y").expect("it should be written");
+        trusted.flush().expect("the flush should succeed");
         drop(trusted);
         // The operating system's store does not hold a self-signed
         // certificate made a moment ago: refused at the handshake, or before
         // it on a machine without a store.
         let refused = crate::ClientSettings::native()
-            .client("localhost", near.next().expect("two"))
+            .client("localhost", near.next().expect("two should be there"))
             .map_or(true, |mut system| system.read_exact(&mut byte).is_err());
-        far.join().expect("far end");
+        far.join().expect("the far end should not panic");
 
         assert!(
             refused,
