@@ -93,7 +93,7 @@ connection at its second, which no session resumed lets in.
 
 `configuration`; ADR-0033, amendment 2026-11-10. rustls resumes a session
 without calling the verifier: a resumed TLS 1.3 handshake asks the client
-for no certificate and copies the chain the session stored (rustls 0.23.47,
+for no certificate and copies the chain the session stored (rustls 0.23.49,
 `server/tls13.rs`), and a client resuming does not look at the server's
 certificate again. So with rustls's defaults a client admitted once would
 be admitted again after it was revoked, expired or its anchor was taken
@@ -202,7 +202,7 @@ host's identity, a client's certificate asked for, no session resumed — a
 resumed session signs nothing — and a random source that, on a thread a
 handshake is armed on, writes `possession::binding` of the nodes' fresh
 nonces into the first 24 bytes of every 32-byte random it draws, the
-`ServerHello`'s among them (rustls 0.23.47 draws one for a
+`ServerHello`'s among them (rustls 0.23.49 draws one for a
 `HelloRetryRequest` and another for the `ServerHello`, and in TLS 1.2 no
 session ID, as no session is stored; the last 8 bytes stay random, TLS
 1.2's downgrade sentinel there). `Cargo.toml` pins that rustls exactly,

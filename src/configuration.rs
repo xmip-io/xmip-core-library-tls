@@ -6,7 +6,7 @@
 //! **No session is resumed.** rustls resumes a session without calling the
 //! verifier: a resumed TLS 1.3 handshake asks the client for no
 //! certificate and copies the chain the session stored onto the connection
-//! (rustls 0.23.47, `server/tls13.rs`), and a client resuming does not look
+//! (rustls 0.23.49, `server/tls13.rs`), and a client resuming does not look
 //! at the server's certificate again either. So a client admitted once was
 //! admitted again after its authority revoked it, its certificate expired
 //! or its anchor was taken away, for as long as it kept resuming. A server

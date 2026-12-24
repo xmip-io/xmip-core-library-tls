@@ -11,7 +11,7 @@
 //! source that, on a thread a handshake was armed on ([`Armed`]), writes the
 //! binding into every draw of a random's size, 32 bytes, until it is
 //! disarmed — the `ServerHello`'s random among them, whichever it is: in
-//! rustls 0.23.47, the version `Cargo.toml` pins for this, a retried
+//! rustls 0.23.49, the version `Cargo.toml` pins for this, a retried
 //! handshake draws one for the `HelloRetryRequest` and another for the
 //! `ServerHello`; TLS 1.2 draws no session ID, as no server of this library
 //! stores a session (`configuration`). Every other draw is the operating

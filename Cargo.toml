@@ -22,7 +22,7 @@ path = "src/lib.rs"
 # only while rustls draws the ServerHello's random, and nothing else of that
 # size, in the order the tests pin. A release may draw otherwise, so the pin
 # moves only with `possession::tests` passing on the new version.
-rustls = "=0.23.47"
+rustls = "=0.23.49"
 # The operating system's trust store rather than a bundled root list: the
 # organizations Xmip is aimed at run their own certificate authorities.
 rustls-native-certs = "0.8"

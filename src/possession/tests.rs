@@ -1,7 +1,7 @@
 //! The possession proof made and checked over loopback: a browser's
 //! handshake over TLS 1.3, over 1.3 retried, and over 1.2, each recorded
 //! with the random bound and its transcript proved — the `ServerHello`'s
-//! random holding the binding, which pins the order in which rustls 0.23.47
+//! random holding the binding, which pins the order in which rustls 0.23.49
 //! draws its randoms — a transcript that is not the handshake's, or a
 //! handshake with no certificate, proving nothing, and a handshake that
 //! panics leaving its thread disarmed.
