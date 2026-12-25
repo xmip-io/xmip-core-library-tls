@@ -217,7 +217,8 @@ mod tests {
     }
 
     fn issued(authority: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, name: &str) -> Issued {
-        let key = rcgen::KeyPair::generate().expect("a key should read");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("a key should read");
         let params = rcgen::CertificateParams::new(vec![name.to_string()])
             .expect("the parameters should read");
         let leaf = params
@@ -234,7 +235,8 @@ mod tests {
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new())
             .expect("the parameters should read");
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let key = rcgen::KeyPair::generate().expect("a key should read");
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("a key should read");
         rcgen::CertifiedIssuer::self_signed(params, key).expect("it should be signed")
     }
 

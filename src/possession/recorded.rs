@@ -71,7 +71,7 @@ pub fn proving(identity: &Identity) -> Result<rustls::ServerConfig> {
 
 /// The socket, every byte it carries copied, up to [`MOST`] each way.
 struct Recording<'a> {
-    socket: &'a mut TcpStream,
+    socket: crate::bounded::Bounded<'a>,
     read: Vec<u8>,
     written: Vec<u8>,
 }
@@ -182,9 +182,11 @@ pub(super) fn armed() -> bool {
 ///
 /// Where the handshake did not finish, by kind.
 pub fn handshaken(
-    mut tcp: TcpStream,
+    tcp: TcpStream,
     config: Arc<rustls::ServerConfig>,
     binding: [u8; BINDING],
+    until: std::time::Instant,
+    watch: crate::bounded::Watch<'_>,
 ) -> core::result::Result<(GuardedServer, Recorded), Unanswered> {
     let mut connection = rustls::ServerConnection::new(config).map_err(|failure| {
         Unanswered::Failed(TlsError::new(format!(
@@ -193,7 +195,7 @@ pub fn handshaken(
     })?;
     let handshaking = Handshaking::begin(binding);
     let mut recording = Recording {
-        socket: &mut tcp,
+        socket: crate::bounded::Bounded::until(&tcp, until, watch),
         read: Vec::new(),
         written: Vec::new(),
     };

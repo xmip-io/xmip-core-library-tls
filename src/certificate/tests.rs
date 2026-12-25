@@ -9,7 +9,8 @@ fn issued() -> (rcgen::Certificate, rcgen::Certificate, rcgen::Certificate) {
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "Party CA");
-    let key = rcgen::KeyPair::generate().expect("a key should read");
+    let key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key should read");
     let own = params
         .self_signed(&key)
         .expect("a self-signed certificate should be generated");
@@ -27,11 +28,13 @@ fn issued() -> (rcgen::Certificate, rcgen::Certificate, rcgen::Certificate) {
         vec![1, 3, 6, 1, 4, 1, 311, 20, 2, 3],
         rcgen::OtherNameValue::Utf8String("jane@party-x.example".into()),
     )));
-    let leaf_key = rcgen::KeyPair::generate().expect("a key should read");
+    let leaf_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key should read");
     let signed = leaf
         .signed_by(&leaf_key, &authority)
         .expect("it should be issued");
-    let stranger_key = rcgen::KeyPair::generate().expect("a key should read");
+    let stranger_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key should read");
     let stranger = rcgen::CertificateParams::new(vec!["s.example".into()])
         .expect("the parameters should read")
         .self_signed(&stranger_key)

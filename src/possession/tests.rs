@@ -112,7 +112,14 @@ fn handshake(
     });
     tcp.set_read_timeout(Some(Duration::from_secs(5)))
         .expect("the timeout should be set");
-    let (_, recorded) = handshaken(tcp, config, bound).expect("the handshake should complete");
+    let (_, recorded) = handshaken(
+        tcp,
+        config,
+        bound,
+        std::time::Instant::now() + Duration::from_secs(5),
+        (Duration::from_secs(1), &|| false),
+    )
+    .expect("the handshake should complete");
     let transcript = recorded.transcript();
     browser.join().expect("the browser should not panic");
     transcript
