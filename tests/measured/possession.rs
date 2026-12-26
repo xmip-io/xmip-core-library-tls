@@ -11,12 +11,16 @@ use std::time::{Duration, Instant};
 
 use xcore::fastest::FIVE;
 use xcore::latency::spread;
+use xmip_core_library_tls::bounded::deadline;
 use xmip_core_library_tls::fixture::connected;
 use xmip_core_library_tls::possession::{binding, handshaken, proved, proving};
 
 use crate::Issued;
 
 const ROUNDS: usize = 6 * FIVE;
+
+/// How long a handshake may take in all.
+const WITHIN: Duration = Duration::from_secs(5);
 
 /// One browser's handshake against a server that `serve` answers, and how
 /// long the server took from the connection to its finished handshake.
@@ -33,7 +37,7 @@ fn timed(client: &Arc<rustls::ClientConfig>, serve: &dyn Fn(TcpStream)) -> Durat
             }
         }
     });
-    tcp.set_read_timeout(Some(Duration::from_secs(5)))
+    tcp.set_read_timeout(Some(WITHIN))
         .expect("the timeout should be set");
     let began = Instant::now();
     serve(tcp);
@@ -57,6 +61,8 @@ fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_chec
     let nonces = binding(&[&[1u8; 16][..], &[2u8; 16][..]]);
     let transcript = std::cell::RefCell::new(Vec::new());
 
+    // Its listener never stops here.
+    let watch: (Duration, &dyn Fn() -> bool) = (WITHIN, &|| false);
     let mut served = Vec::new();
     let mut proving_times = Vec::new();
     for _ in 0..ROUNDS {
@@ -66,7 +72,8 @@ fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_chec
         }));
         proving_times.push(timed(&client, &|tcp| {
             let (_, recorded) =
-                handshaken(tcp, Arc::clone(&bound), nonces).expect("it should be served");
+                handshaken(tcp, Arc::clone(&bound), nonces, deadline(WITHIN), watch)
+                    .expect("it should be served");
             *transcript.borrow_mut() = recorded
                 .transcript()
                 .expect("a transcript should be recovered");
