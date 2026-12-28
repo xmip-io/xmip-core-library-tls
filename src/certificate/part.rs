@@ -212,6 +212,12 @@ mod tests {
         );
         assert!(time(UTC_TIME, b"nonsense").is_err());
         assert!(time(UTC_TIME, b"700101000000+").is_err());
+        // As many bytes as a time has, with a character over two of them.
+        for text in ["1\u{e9}010100000Z", "70010100000\u{e9}"] {
+            assert!(time(UTC_TIME, text.as_bytes()).is_err(), "{text}");
+        }
+        let general = "205\u{e9}010100000Z";
+        assert!(time(asn1::GENERALIZED_TIME, general.as_bytes()).is_err());
     }
 
     #[test]
