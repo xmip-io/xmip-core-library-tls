@@ -112,12 +112,13 @@ fn handshake(
     });
     tcp.set_read_timeout(Some(Duration::from_secs(5)))
         .expect("the timeout should be set");
+    let reads = net::reads::Reads::of(&tcp).expect("its reads");
     let (_, recorded) = handshaken(
         tcp,
         config,
         bound,
         std::time::Instant::now() + Duration::from_secs(5),
-        (Duration::from_secs(1), &|| false),
+        &reads,
     )
     .expect("the handshake should complete");
     let transcript = recorded.transcript();

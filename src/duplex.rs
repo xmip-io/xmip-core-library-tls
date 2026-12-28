@@ -59,6 +59,9 @@ pub struct Split<C> {
     pub writing: Writing<C>,
 }
 
+/// A connection a client made, split in two.
+pub type MadeSplit = Split<rustls::ClientConnection>;
+
 /// Not the session, which holds its keys, nor the bytes pending.
 impl<C> core::fmt::Debug for Reading<C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

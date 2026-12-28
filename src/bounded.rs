@@ -1,9 +1,9 @@
 //! A server's handshake bounded in all: driven to its end within one
 //! deadline, each read and write of it waiting no longer than what is left,
 //! so a client that dribbles a byte at a time is cut when one that says
-//! nothing is; and looked at as it waits, so a listener that stops ends it
-//! then rather than at its deadline. A listener counts it in progress until
-//! it has ended (`net::accepting`).
+//! nothing is; and read through the connection's reads (`net::reads`), so a
+//! listener that stops ends it at once rather than at its deadline. A
+//! listener counts it in progress until it has ended (`net::accepting`).
 //!
 //! A connection that asks one thing and is answered — an ACME request, an
 //! http-01 answer, a revocation list — is bounded whole the same way: its
@@ -17,46 +17,43 @@
 //! for good (the outside review of 2026-11-28, on unbounded accepts). Until
 //! 2026-12-06 the cluster authority's ACME service bounded its handshake
 //! and its request read by read, one connection at a time (the code review
-//! of 2026-12-06).
+//! of 2026-12-06). Until 2026-12-28 each read looked every 50 ms whether
+//! the listener stopped.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+use net::reads::Reads;
+
 use crate::peer::{Unanswered, completed};
 use crate::{GuardedServer, TlsError};
 
-/// What ends a handshake before its deadline: how often it looks, above
-/// nothing, and whether its listener is stopping.
-pub type Watch<'a> = (Duration, &'a dyn Fn() -> bool);
-
 /// A socket bounded to a deadline: each read and write waiting no longer
-/// than what is left until it, a read looking each watch whether its
-/// listener stops. Under a handshake ([`handshaken`]), under the exchange
-/// after it ([`Exchange`]), or under a connection that speaks no TLS.
+/// than what is left until it, a read ended as its listener stops. Under a
+/// handshake ([`handshaken`]), under the exchange after it ([`Exchange`]), or
+/// under a connection that speaks no TLS.
 pub struct Bounded<'a> {
     tcp: &'a TcpStream,
     until: Instant,
-    watch: Watch<'a>,
+    reads: &'a Reads,
 }
 
 impl core::fmt::Debug for Bounded<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let (every, _) = self.watch;
         f.debug_struct("Bounded")
             .field("tcp", &self.tcp)
             .field("until", &self.until)
-            .field("watching_every", &every)
+            .field("reads", &self.reads)
             .finish_non_exhaustive()
     }
 }
 
 impl<'a> Bounded<'a> {
-    /// `tcp`, bounded until `until`, looking each `watch` whether its
-    /// listener stops.
+    /// `tcp`, bounded until `until` and read through `reads`, its own.
     #[must_use]
-    pub const fn until(tcp: &'a TcpStream, until: Instant, watch: Watch<'a>) -> Self {
-        Self { tcp, until, watch }
+    pub const fn until(tcp: &'a TcpStream, until: Instant, reads: &'a Reads) -> Self {
+        Self { tcp, until, reads }
     }
 
     fn left(&self) -> std::io::Result<Duration> {
@@ -73,19 +70,18 @@ impl<'a> Bounded<'a> {
 
 impl Read for Bounded<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let (look, stopping) = self.watch;
         loop {
-            if stopping() {
-                return Err(std::io::Error::new(
-                    ErrorKind::ConnectionAborted,
-                    "the listener stopped",
-                ));
-            }
-            self.tcp.set_read_timeout(Some(self.left()?.min(look)))?;
+            self.tcp.set_read_timeout(Some(self.left()?))?;
             let mut tcp = self.tcp;
-            match tcp.read(buffer) {
-                Err(waited)
-                    if matches!(waited.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            match self.reads.read(|| tcp.read(buffer)) {
+                Err(_) if self.reads.ended() => {
+                    return Err(std::io::Error::new(
+                        ErrorKind::ConnectionAborted,
+                        "the listener stopped",
+                    ));
+                }
+                // A wait may end a moment early: what is left is asked again.
+                Err(waited) if net::timed_out(&waited) => {}
                 read => return read,
             }
         }
@@ -120,8 +116,8 @@ pub fn deadline(within: Duration) -> Instant {
     now.checked_add(within.min(LONGEST)).unwrap_or(now)
 }
 
-/// `guarded`'s handshake driven to its end within `within` in all, looking
-/// each `watch` whether its listener stops. The socket's timeouts are left
+/// `guarded`'s handshake driven to its end within `within` in all, read
+/// through `reads`, its socket's, which its listener's stop ends. The socket's timeouts are left
 /// as the last wait set them: the caller sets its own for what follows.
 ///
 /// # Errors
@@ -130,14 +126,14 @@ pub fn deadline(within: Duration) -> Instant {
 pub fn handshaken(
     guarded: &mut GuardedServer,
     within: Duration,
-    watch: Watch<'_>,
+    reads: &Reads,
 ) -> Result<(), Unanswered> {
-    handshaken_by(guarded, deadline(within), watch)
+    handshaken_by(guarded, deadline(within), reads)
 }
 
 /// `guarded`'s handshake driven to its end by `until`, the deadline the
-/// connection was given as it was taken ([`deadline`]), looking each
-/// `watch` whether its listener stops.
+/// connection was given as it was taken ([`deadline`]), read through
+/// `reads`, its socket's.
 ///
 /// # Errors
 ///
@@ -147,10 +143,10 @@ pub fn handshaken(
 pub fn handshaken_by(
     guarded: &mut GuardedServer,
     until: Instant,
-    watch: Watch<'_>,
+    reads: &Reads,
 ) -> Result<(), Unanswered> {
     let GuardedServer { conn, sock } = guarded;
-    let mut bounded = Bounded::until(sock, until, watch);
+    let mut bounded = Bounded::until(sock, until, reads);
     completed(conn, &mut bounded).map_err(|unanswered| match unanswered {
         Unanswered::Failed(_) if bounded.left().is_err() => {
             Unanswered::Failed(TlsError::new("the handshake took longer than its deadline"))
@@ -178,12 +174,12 @@ impl core::fmt::Debug for Exchange<'_> {
 
 impl<'a> Exchange<'a> {
     /// `guarded`'s session, its handshake done ([`handshaken`]), bounded
-    /// until `until` and looking each `watch` whether its listener stops.
-    pub fn until(guarded: &'a mut GuardedServer, until: Instant, watch: Watch<'a>) -> Self {
+    /// until `until` and read through `reads`, its socket's.
+    pub fn until(guarded: &'a mut GuardedServer, until: Instant, reads: &'a Reads) -> Self {
         let GuardedServer { conn, sock } = guarded;
         Self {
             conn,
-            socket: Bounded::until(sock, until, watch),
+            socket: Bounded::until(sock, until, reads),
         }
     }
 
@@ -219,14 +215,10 @@ impl Write for Exchange<'_> {
 mod tests {
     use std::assert_matches;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
     use crate::fixture::connected;
     use crate::{client_with, configure, server, server_config};
-
-    /// How often a test's handshake looks whether its listener stops.
-    const LOOK: Duration = Duration::from_millis(20);
 
     /// A server configuration of a self-signed certificate, and a client's
     /// trusting it.
@@ -255,9 +247,9 @@ mod tests {
             stream.write_all(b"ok").expect("it should be written");
             stream.flush().expect("the flush should succeed");
         });
+        let reads = Reads::of(&far).expect("its reads");
         let mut guarded = server(far, served).expect("a session should begin");
-        let never = || false;
-        handshaken(&mut guarded, Duration::from_secs(5), (LOOK, &never))
+        handshaken(&mut guarded, Duration::from_secs(5), &reads)
             .expect("the handshake should complete");
         assert!(!guarded.conn.is_handshaking());
         let mut word = [0u8; 2];
@@ -285,10 +277,10 @@ mod tests {
             }
         });
         let began = Instant::now();
+        let reads = Reads::of(&far).expect("its reads");
         let mut guarded = server(far, served).expect("a session should begin");
-        let never = || false;
-        let cut = handshaken(&mut guarded, within, (LOOK, &never))
-            .expect_err("what is cut should be refused");
+        let cut =
+            handshaken(&mut guarded, within, &reads).expect_err("what is cut should be refused");
         assert!(began.elapsed() >= within, "{:?}", began.elapsed());
         assert_matches!(&cut, Unanswered::Failed(said) if said.message.contains("longer than"));
         drop(guarded);
@@ -299,14 +291,13 @@ mod tests {
     fn a_listener_that_stops_ends_a_handshake_in_progress_before_its_deadline() {
         let (served, _) = configs();
         let (near, far) = connected();
-        let stopping = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stopping);
+        let reads = Reads::of(&far).expect("its reads");
+        let stop = reads.cut();
         let waiting = std::thread::spawn(move || {
             let mut guarded = server(far, served).expect("a session should begin");
-            let asked = || stopped.load(Ordering::SeqCst);
-            handshaken(&mut guarded, Duration::from_secs(30), (LOOK, &asked))
+            handshaken(&mut guarded, Duration::from_secs(30), &reads)
         });
-        stopping.store(true, Ordering::SeqCst);
+        stop.end();
         let ended = waiting
             .join()
             .expect("the handshake should complete")
@@ -334,10 +325,10 @@ mod tests {
         });
         let within = Duration::from_secs(5);
         let until = Instant::now() + within;
+        let reads = Reads::of(&far).expect("its reads");
         let mut guarded = server(far, served).expect("a session should begin");
-        let never = || false;
-        handshaken(&mut guarded, within, (LOOK, &never)).expect("the handshake should complete");
-        let mut exchange = Exchange::until(&mut guarded, until, (LOOK, &never));
+        handshaken(&mut guarded, within, &reads).expect("the handshake should complete");
+        let mut exchange = Exchange::until(&mut guarded, until, &reads);
         let mut asked = [0u8; 4];
         exchange
             .read_exact(&mut asked)
@@ -377,10 +368,10 @@ mod tests {
         });
         let began = Instant::now();
         let until = began + within;
+        let reads = Reads::of(&far).expect("its reads");
         let mut guarded = server(far, served).expect("a session should begin");
-        let never = || false;
-        handshaken(&mut guarded, within, (LOOK, &never)).expect("the handshake should complete");
-        let mut exchange = Exchange::until(&mut guarded, until, (LOOK, &never));
+        handshaken(&mut guarded, within, &reads).expect("the handshake should complete");
+        let mut exchange = Exchange::until(&mut guarded, until, &reads);
         let mut heard = 0;
         let cut = loop {
             let mut byte = [0u8; 1];

@@ -35,6 +35,9 @@ asn1 = { workspace = true }
 # signature checked (`certificate::verify`), and a recorded handshake's
 # transcript, keys and records read (`possession`).
 aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
+# A connection's reads, ended at once as its listener stops (`net::reads`),
+# which a bounded handshake and exchange are read through (`bounded`).
+net = { workspace = true }
 # Hexadecimal, as every reader in the estate writes it: a fingerprint, and
 # an attribute value that is not text; PEM (`codec::pem`), SHA-256 for a
 # fingerprint (`codec::digest`) and the civil calendar a time is read into.

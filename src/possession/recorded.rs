@@ -176,7 +176,8 @@ pub(super) fn armed() -> bool {
 }
 
 /// Serve `tcp` over `config` ([`proving`]) and finish its handshake, its
-/// random bound to `binding`: the session, and the handshake recorded.
+/// random bound to `binding`: the session, and the handshake recorded. Read
+/// through `reads`, `tcp`'s own, which its listener's stop ends.
 ///
 /// # Errors
 ///
@@ -186,7 +187,7 @@ pub fn handshaken(
     config: Arc<rustls::ServerConfig>,
     binding: [u8; BINDING],
     until: std::time::Instant,
-    watch: crate::bounded::Watch<'_>,
+    reads: &net::reads::Reads,
 ) -> core::result::Result<(GuardedServer, Recorded), Unanswered> {
     let mut connection = rustls::ServerConnection::new(config).map_err(|failure| {
         Unanswered::Failed(TlsError::new(format!(
@@ -195,7 +196,7 @@ pub fn handshaken(
     })?;
     let handshaking = Handshaking::begin(binding);
     let mut recording = Recording {
-        socket: crate::bounded::Bounded::until(&tcp, until, watch),
+        socket: crate::bounded::Bounded::until(&tcp, until, reads),
         read: Vec::new(),
         written: Vec::new(),
     };

@@ -62,7 +62,6 @@ fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_chec
     let transcript = std::cell::RefCell::new(Vec::new());
 
     // Its listener never stops here.
-    let watch: (Duration, &dyn Fn() -> bool) = (WITHIN, &|| false);
     let mut served = Vec::new();
     let mut proving_times = Vec::new();
     for _ in 0..ROUNDS {
@@ -71,8 +70,9 @@ fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_chec
                 .expect("it should be served");
         }));
         proving_times.push(timed(&client, &|tcp| {
+            let reads = net::reads::Reads::of(&tcp).expect("its reads");
             let (_, recorded) =
-                handshaken(tcp, Arc::clone(&bound), nonces, deadline(WITHIN), watch)
+                handshaken(tcp, Arc::clone(&bound), nonces, deadline(WITHIN), &reads)
                     .expect("it should be served");
             *transcript.borrow_mut() = recorded
                 .transcript()

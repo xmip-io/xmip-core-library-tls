@@ -50,8 +50,9 @@ stopped (`peer::Unanswered`), so a host tells its audit of the first alone;
 **A handshake bounded in all** (`bounded`). `bounded::handshaken` drives a
 server's handshake to its end within one deadline, each read and write of
 it waiting only what is left, so a client dribbling a byte at a time is cut
-when one saying nothing is; it looks at each `Watch` whether its listener
-is stopping, and ends there, so a stop never waits out a handshake. It
+when one saying nothing is; each read is made through the connection's
+`net::reads`, so its listener's stop ends one that waits at once and never
+waits out a handshake (ADR-0018, amendment 2026-12-28). It
 says of one that did not finish what `peer::handshaken` says, and that it
 took longer than its deadline where it did. `bounded::handshaken_by` does
 the same by a deadline the connection was given as it was taken, through
