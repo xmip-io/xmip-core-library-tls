@@ -19,7 +19,7 @@ use file::temporary::Folder;
 
 use super::Revocation;
 use crate::fixture::connected;
-use crate::peer::{Unanswered, handshaken};
+use crate::peer::Unanswered;
 use crate::{Identity, client_with};
 
 type Authority = CertifiedIssuer<'static, KeyPair>;
@@ -151,7 +151,11 @@ fn answer_by(
         )]
         let _ = std::io::copy(&mut stream, &mut std::io::sink());
     });
-    let answered = handshaken(far, Arc::clone(server)).map(|mut guarded| {
+    let mut guarded = crate::server(far, Arc::clone(server)).expect("a session");
+    let reads = net::reads::Reads::of(&guarded.sock).expect("its reads");
+    let within = Duration::from_secs(30);
+    let shaken = crate::bounded::handshaken(&mut guarded, within, &reads);
+    let answered = shaken.map(|()| {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the handshake's kind is what is asked, not what was read"
@@ -159,6 +163,8 @@ fn answer_by(
         let _ = std::io::copy(&mut guarded, &mut std::io::sink());
         guarded.conn.handshake_kind()
     });
+    // A client refused waits for the close, which both handles hold.
+    drop((guarded, reads));
     calling.join().expect("the client should not panic");
     answered
 }

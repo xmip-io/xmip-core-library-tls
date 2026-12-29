@@ -11,6 +11,9 @@
 
 use std::net::TcpStream;
 use std::sync::Arc;
+use std::time::Duration;
+
+use net::reads::Reads;
 
 use crate::name::Name;
 use crate::{GuardedServer, Result, TlsError, server};
@@ -18,18 +21,24 @@ use crate::{GuardedServer, Result, TlsError, server};
 /// Answer a TLS connection on an accepted socket and finish its handshake
 /// before a byte of content is read, saying who the client is: a server
 /// whose configuration verifies clients has refused one whose chain does
-/// not reach its anchors by the time this returns.
+/// not reach its anchors by the time this returns. The handshake takes at
+/// most `within` in all, read through `reads`, the socket's
+/// ([`crate::bounded`]); the socket's timeouts are left as its last wait
+/// set them.
 ///
 /// # Errors
 ///
 /// Where the handshake fails — the client presented no certificate a
 /// verifying server takes, or one that does not reach its anchors, or
-/// stopped — or the socket's own wait ran out.
+/// stopped — or did not finish within `within`.
 pub fn answered(
     tcp: TcpStream,
     config: Arc<rustls::ServerConfig>,
+    within: Duration,
+    reads: &Reads,
 ) -> Result<(GuardedServer, Option<Peer>)> {
-    let guarded = handshaken(tcp, config).map_err(TlsError::from)?;
+    let mut guarded = server(tcp, config)?;
+    crate::bounded::handshaken(&mut guarded, within, reads).map_err(TlsError::from)?;
     let peer = Peer::of(&guarded.conn)?;
     Ok((guarded, peer))
 }
@@ -53,23 +62,6 @@ impl From<Unanswered> for TlsError {
             Unanswered::Refused(said) | Unanswered::Failed(said) => said,
         }
     }
-}
-
-/// Answer a TLS connection on an accepted socket and finish its handshake,
-/// as [`answered`] does, saying of one that did not finish whether the
-/// client's certificate was refused ([`Unanswered`]). Who the client is
-/// the caller reads from the session ([`Peer::of`]).
-///
-/// # Errors
-///
-/// Where the handshake did not finish, by kind.
-pub fn handshaken(
-    tcp: TcpStream,
-    config: Arc<rustls::ServerConfig>,
-) -> core::result::Result<GuardedServer, Unanswered> {
-    let mut guarded = server(tcp, config).map_err(Unanswered::Failed)?;
-    completed(&mut guarded.conn, &mut guarded.sock)?;
-    Ok(guarded)
 }
 
 /// `connection`'s handshake, driven over `io` until it has finished, saying
@@ -300,7 +292,11 @@ mod tests {
             )]
             let _ = std::io::copy(&mut stream, &mut std::io::sink());
         });
-        let answered = handshaken(tcp, config).and_then(|mut guarded| {
+        let mut guarded = server(tcp, config).expect("a session");
+        let reads = Reads::of(&guarded.sock).expect("its reads");
+        let within = Duration::from_secs(30);
+        let shaken = crate::bounded::handshaken(&mut guarded, within, &reads);
+        let answered = shaken.and_then(|()| {
             let peer = Peer::of(&guarded.conn).map_err(Unanswered::Failed)?;
             let leaf = presented(&guarded.conn);
             let mut read = Vec::new();
@@ -311,6 +307,8 @@ mod tests {
             let _ = guarded.read_to_end(&mut read);
             Ok((peer, leaf, read))
         });
+        // A client refused waits for the close, which both handles hold.
+        drop((guarded, reads));
         caller.join().expect("the caller should not panic");
         answered
     }

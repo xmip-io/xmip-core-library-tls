@@ -29,7 +29,8 @@ identifiers are HTTP's (`net::http::Version`), not this crate's.
 **Who the client is, before its content** (`peer`). `peer::answered`
 finishes a server's handshake on an accepted socket and reports the
 certificate its client presented, `Peer`: its subject and issuer as `Name`
-writes them and its SHA-256 fingerprint (`peer::fingerprint`).
+writes them and its SHA-256 fingerprint (`peer::fingerprint`), the whole
+handshake within the bound it is given (`bounded`).
 `peer::authenticates_servers` says whether a certificate's extended key
 usage names `serverAuth` — a node's does, a person's does not — which the
 Storage wire admits by (ADR-0009, amendment 2026-10-29). A server that
@@ -40,10 +41,9 @@ transport writes and the name the identity gates compare are one reading
 (ADR-0033, amendment 2026-10-19); `Name::common_name` is the one reading of
 its `CN`, the node a node certificate is issued for, which a Storage node
 counts a node's traffic against (ADR-0052, amendment 2026-11-11).
-`peer::handshaken` finishes the handshake the same way and says of one that
-did not finish whether the client's certificate was refused — one that does
+`peer::Unanswered` says of a handshake that did not finish whether the client's certificate was refused — one that does
 not reach the anchors, or none where one is required — or the client merely
-stopped (`peer::Unanswered`), so a host tells its audit of the first alone;
+stopped, so a host tells its audit of the first alone;
 `peer::presented` hands the client's leaf over whole, DER;
 `peer::indicated` reads the Server Name Indication (SNI) a client sent.
 
@@ -53,7 +53,7 @@ it waiting only what is left, so a client dribbling a byte at a time is cut
 when one saying nothing is; each read is made through the connection's
 `net::reads`, so its listener's stop ends one that waits at once and never
 waits out a handshake (ADR-0018, amendment 2026-12-28). It
-says of one that did not finish what `peer::handshaken` says, and that it
+says of one that did not finish why (`peer::Unanswered`), and that it
 took longer than its deadline where it did. `bounded::handshaken_by` does
 the same by a deadline the connection was given as it was taken, through
 `bounded::deadline`, the one reading a connection's deadline is set by, so

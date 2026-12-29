@@ -112,6 +112,18 @@ impl Revocation {
     }
 
     /// The lists as they stand, read again where the file changed, and
+    /// how many times they changed: what a gate that verifies a chain no
+    /// handshake of its own presented checks it against, and by which it
+    /// lets go what it kept under the lists before.
+    ///
+    /// # Errors
+    ///
+    /// Where the file cannot be read or holds no list.
+    pub fn standing(&self) -> Result<(Arc<[CertificateRevocationListDer<'static>]>, u64)> {
+        self.current().map(|held| (held.lists, held.generation))
+    }
+
+    /// The lists as they stand, read again where the file changed, and
     /// their generation.
     fn current(&self) -> Result<Held> {
         let held = self

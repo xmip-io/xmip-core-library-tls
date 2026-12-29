@@ -81,10 +81,8 @@
 //! a server's handshake and reads the certificate its client presented —
 //! subject and issuer as [`Name`] writes them, and the fingerprint — which a
 //! transport that terminates TLS reports on its arrival for the identity
-//! gates (ADR-0033, amendment 2026-10-19). [`peer::handshaken`] finishes it
-//! saying of one that did not finish whether the client's certificate was
-//! refused or it merely stopped ([`peer::Unanswered`]), and
-//! [`peer::presented`] hands the leaf over whole, DER.
+//! gates (ADR-0033, amendment 2026-10-19), and [`peer::presented`] hands the
+//! leaf over whole, DER.
 //!
 //! **A handshake bounded in all.** [`bounded::handshaken`] drives a
 //! server's handshake to its end within one deadline, each read and write
@@ -142,7 +140,7 @@ pub use revocation::Revocation;
 /// The two configurations a connection is guarded by, named here so a
 /// caller that keeps one names this library's and no TLS stack of its own.
 pub use rustls::{ClientConfig, ServerConfig};
-pub use server::{GuardedServer, server, server_config};
+pub use server::{GuardedServer, guarded_through, server, server_config};
 pub use signer::Sign;
 pub use suite::Suites;
 

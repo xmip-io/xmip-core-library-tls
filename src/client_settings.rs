@@ -295,13 +295,16 @@ mod tests {
                 let mut guarded = settings.client("127.0.0.1", near).expect("it should begin");
                 crate::alpn::agreed(&mut guarded).map(|_| ())
             });
-            let answered = crate::peer::handshaken(far, Arc::clone(&served));
+            let reads = net::reads::Reads::of(&far).expect("its reads");
+            let mut guarded = crate::server(far, Arc::clone(&served)).expect("a session");
+            let within = std::time::Duration::from_secs(30);
+            let answered = crate::bounded::handshaken(&mut guarded, within, &reads);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the client's own outcome is not what this test asks"
             )]
             let _ = client.join().expect("the client should not panic");
-            answered.map(|guarded| crate::Peer::of(&guarded.conn).expect("the read should succeed"))
+            answered.map(|()| crate::Peer::of(&guarded.conn).expect("the read should succeed"))
         };
 
         let presented = trusting

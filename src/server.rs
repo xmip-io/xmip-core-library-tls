@@ -1,13 +1,15 @@
 //! The far side: a connection this node answers, presenting its certificate.
 
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
 use crate::{Result, TlsError, configuration, pem, provider};
 
 /// A server-side TLS connection, ready to read and write — a Receive
-/// Location's guarded channel. ADR-0033.
-pub type GuardedServer = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+/// Location's guarded channel, over its socket or over what bounds it
+/// ([`guarded_through`]). ADR-0033.
+pub type GuardedServer<S = TcpStream> = rustls::StreamOwned<rustls::ServerConnection, S>;
 
 /// A server configuration from a certificate chain and its private key, both
 /// PEM. This is the Receive side of certificates: the node presents this
@@ -44,10 +46,18 @@ pub fn server(tcp: TcpStream, config: Arc<rustls::ServerConfig>) -> Result<Guard
     Ok(rustls::StreamOwned::new(connection, tcp))
 }
 
+/// `guarded`, its socket read and written through what `through` makes of
+/// it: a deadline each read waits within.
+pub fn guarded_through<S: Read + Write>(
+    guarded: GuardedServer,
+    through: impl FnOnce(TcpStream) -> S,
+) -> GuardedServer<S> {
+    let (connection, tcp) = guarded.into_parts();
+    rustls::StreamOwned::new(connection, through(tcp))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-
     use super::*;
     use crate::client::{client_with, configure};
     use crate::fixture::{connected, handshakes};
