@@ -12,7 +12,7 @@
 //! read from a certificate is always written the same way.
 //!
 //! Here, below the transports and the identity gates both, since
-//! 2026-10-19: the reading lived in `xmip-core-authenticate`, where a
+//! 2026-10-19: the reading lived in `xmip-core-identity`, where a
 //! transport writing what it read could not reach it.
 
 use std::borrow::Cow;
