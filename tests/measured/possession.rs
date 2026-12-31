@@ -66,7 +66,8 @@ fn proving_a_browsers_key_adds_under_a_millisecond_to_its_handshake_and_its_chec
     let mut proving_times = Vec::new();
     for _ in 0..ROUNDS {
         served.push(timed(&client, &|tcp| {
-            xmip_core_library_tls::peer::handshaken(tcp, Arc::clone(&plain))
+            let reads = net::reads::Reads::of(&tcp).expect("its reads");
+            xmip_core_library_tls::peer::answered(tcp, Arc::clone(&plain), WITHIN, &reads)
                 .expect("it should be served");
         }));
         proving_times.push(timed(&client, &|tcp| {
